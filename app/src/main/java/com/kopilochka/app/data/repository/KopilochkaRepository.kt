@@ -48,7 +48,8 @@ class KopilochkaRepository @Inject constructor(
         merchant: String?,
         timestamp: Long,
         rawNotificationId: String? = null,
-        createAutoRulePattern: String? = null
+        createAutoRulePattern: String? = null,
+        learnParserRule: ParserRuleEntity? = null
     ): String {
         val now = System.currentTimeMillis()
         val upperCurrency = currency.uppercase()
@@ -133,8 +134,32 @@ class KopilochkaRepository @Inject constructor(
                     )
                 )
             }
+
+            if (learnParserRule != null) {
+                parserRuleDao.upsert(learnParserRule)
+            }
         }
         return id
+    }
+
+    suspend fun autoBindInstalledPackages(installedPackages: Set<String>): Int {
+        if (installedPackages.isEmpty()) return 0
+        val accounts = accountDao.getActive()
+        val now = System.currentTimeMillis()
+        var rebound = 0
+        for (account in accounts) {
+            if (!account.isEnabled) continue
+            val currentPkg = account.packageName
+            val alreadyInstalled = !currentPkg.isNullOrBlank() && installedPackages.any { it.equals(currentPkg, true) }
+            if (alreadyInstalled) continue
+            val discovered = com.kopilochka.app.domain.parser.KnownPackages
+                .findInstalledAliasFor(account.id, installedPackages) ?: continue
+            if (!discovered.equals(currentPkg, ignoreCase = true)) {
+                accountDao.upsert(account.copy(packageName = discovered, updatedAt = now))
+                rebound++
+            }
+        }
+        return rebound
     }
 
     suspend fun deleteTransaction(id: String) {

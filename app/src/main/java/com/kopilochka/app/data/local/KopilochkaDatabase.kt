@@ -18,6 +18,9 @@ import com.kopilochka.app.data.local.entity.ParserRuleEntity
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
 import com.kopilochka.app.data.local.entity.TransactionEntity
 
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
 @Database(
     entities = [
         AccountEntity::class,
@@ -28,7 +31,7 @@ import com.kopilochka.app.data.local.entity.TransactionEntity
         TransactionEntity::class,
         ExchangeRateEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -43,5 +46,13 @@ abstract class KopilochkaDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "kopilochka.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE raw_notifications ADD COLUMN suggestedType TEXT")
+                db.execSQL("ALTER TABLE raw_notifications ADD COLUMN suggestedAmount TEXT")
+                db.execSQL("ALTER TABLE raw_notifications ADD COLUMN suggestedCurrency TEXT")
+            }
+        }
     }
 }

@@ -31,7 +31,9 @@ object AppModule {
             context,
             KopilochkaDatabase::class.java,
             KopilochkaDatabase.DATABASE_NAME
-        ).build()
+        )
+            .addMigrations(KopilochkaDatabase.MIGRATION_1_2)
+            .build()
     }
 
     @Provides fun provideAccountDao(db: KopilochkaDatabase): AccountDao = db.accountDao()

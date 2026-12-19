@@ -117,6 +117,9 @@ data class RawNotificationEntity(
     val status: String, // PARSED, UNPARSED, IGNORED, DUPLICATE, MANUALLY_HANDLED
     val matchedRuleId: String? = null,
     val transactionId: String? = null,
+    val suggestedType: String? = null,
+    val suggestedAmount: BigDecimal? = null,
+    val suggestedCurrency: String? = null,
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null

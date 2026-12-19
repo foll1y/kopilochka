@@ -52,11 +52,13 @@ import com.kopilochka.app.data.local.DefaultIds
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
+import com.kopilochka.app.data.local.entity.ParserRuleEntity
 import com.kopilochka.app.domain.currency.CurrencyConverter
 import com.kopilochka.app.domain.model.DisplayCurrency
 import com.kopilochka.app.domain.model.TransactionSource
 import com.kopilochka.app.domain.model.TransactionType
 import com.kopilochka.app.domain.parser.AmountParser
+import com.kopilochka.app.domain.parser.ParserRuleSynthesizer
 import com.kopilochka.app.ui.theme.KopilochkaTheme
 import com.kopilochka.app.ui.theme.TabularStyle
 import java.math.BigDecimal
@@ -72,7 +74,11 @@ data class TransactionEditorInitial(
     val merchant: String = "",
     val timestamp: Long = System.currentTimeMillis(),
     val source: String = TransactionSource.MANUAL.name,
-    val rawNotificationId: String? = null
+    val rawNotificationId: String? = null,
+    val rawNotificationPackage: String? = null,
+    val rawNotificationTitle: String? = null,
+    val rawNotificationText: String? = null,
+    val rawNotificationAppLabel: String? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,7 +102,8 @@ fun TransactionEditorSheet(
         rawNotificationId: String?,
         autoRulePattern: String?
     ) -> Unit,
-    onDelete: ((String) -> Unit)? = null
+    onDelete: ((String) -> Unit)? = null,
+    onLearnParserRule: ((ParserRuleEntity) -> Unit)? = null
 ) {
     val c = KopilochkaTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -124,6 +131,11 @@ fun TransactionEditorSheet(
     var showNoteFields by remember { mutableStateOf(initial.existingId != null || initial.note.isNotBlank()) }
     var showAllCategories by remember { mutableStateOf(false) }
     var createAutoRule by remember { mutableStateOf(false) }
+    val canLearnParserRule = onLearnParserRule != null &&
+        initial.existingId == null &&
+        !initial.rawNotificationPackage.isNullOrBlank() &&
+        !initial.rawNotificationText.isNullOrBlank()
+    var learnParserRuleChecked by remember { mutableStateOf(canLearnParserRule) }
     var autoRulePattern by remember {
         mutableStateOf(
             (initial.note.ifBlank { initial.merchant })
@@ -473,6 +485,28 @@ fun TransactionEditorSheet(
                 }
             }
 
+            if (canLearnParserRule) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.accentSoft)
+                        .clickable { learnParserRuleChecked = !learnParserRuleChecked }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Checkbox(
+                        checked = learnParserRuleChecked,
+                        onCheckedChange = { learnParserRuleChecked = it }
+                    )
+                    Text(
+                        text = "Запоминать похожие пуши от ${initial.rawNotificationAppLabel?.ifBlank { initial.rawNotificationPackage } ?: initial.rawNotificationPackage} автоматически?",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.text
+                    )
+                }
+            }
+
             // Expandable note & merchant fields
             Row(
                 modifier = Modifier
@@ -590,6 +624,18 @@ fun TransactionEditorSheet(
                         initial.rawNotificationId,
                         if (showAutoRulePrompt && createAutoRule && autoRulePattern.isNotBlank()) autoRulePattern else null
                     )
+                    if (canLearnParserRule && learnParserRuleChecked && onLearnParserRule != null) {
+                        val learned = ParserRuleSynthesizer.synthesize(
+                            packageName = initial.rawNotificationPackage!!,
+                            appLabel = initial.rawNotificationAppLabel.orEmpty(),
+                            title = initial.rawNotificationTitle.orEmpty(),
+                            text = initial.rawNotificationText!!,
+                            type = txType,
+                            amount = amount,
+                            currency = currencyText.uppercase()
+                        )
+                        if (learned != null) onLearnParserRule(learned)
+                    }
                     onDismiss()
                 },
                 shape = RoundedCornerShape(16.dp),

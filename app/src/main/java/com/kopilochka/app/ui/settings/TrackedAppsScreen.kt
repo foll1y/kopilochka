@@ -69,6 +69,14 @@ fun TrackedAppsScreen(
     var pickedPackage by remember { mutableStateOf("") }
     var pickedName by remember { mutableStateOf("") }
 
+    val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    androidx.compose.runtime.LaunchedEffect(state.statusMessage) {
+        state.statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -89,7 +97,8 @@ fun TrackedAppsScreen(
             }) {
                 Icon(Icons.Default.Add, contentDescription = "Добавить счёт")
             }
-        }
+        },
+        snackbarHost = { androidx.compose.material3.SnackbarHost(snackbarHostState) }
     ) { padding ->
         LazyColumn(
             modifier = Modifier
@@ -99,12 +108,25 @@ fun TrackedAppsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                OutlinedButton(
-                    onClick = { showAppPicker = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.Apps, contentDescription = null)
-                    Text("  Выбрать установленное приложение")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            val installed = loadLauncherApps(context.packageManager)
+                                .map { it.packageName }
+                                .toSet()
+                            viewModel.autoBindInstalledPackages(installed)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Автопоиск банков и бирж")
+                    }
+                    OutlinedButton(
+                        onClick = { showAppPicker = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Apps, contentDescription = null)
+                        Text("  Выбрать установленное приложение")
+                    }
                 }
             }
 

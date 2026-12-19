@@ -156,23 +156,62 @@ class ExchangeRateApiClient @Inject constructor(
             pairs.joinToString(prefix = "[", postfix = "]") { "\"$it\"" },
             "UTF-8"
         )
+        // data-api.binance.vision avoids geo-blocks affecting api.binance.com on some mobile networks
+        val endpoints = listOf(
+            "https://data-api.binance.vision/api/v3/ticker/price?symbols=$encoded",
+            "https://api.binance.com/api/v3/ticker/price?symbols=$encoded"
+        )
+        for (url in endpoints) {
+            val result = runCatching {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .get()
+                    .build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use emptyMap()
+                    val body = response.body?.string() ?: return@use emptyMap()
+                    val arr = json.parseToJsonElement(body).jsonArray
+                    buildMap {
+                        for (item in arr) {
+                            val obj = item as? JsonObject ?: continue
+                            val symbol = obj["symbol"]?.jsonPrimitive?.content ?: continue
+                            val priceStr = obj["price"]?.jsonPrimitive?.content ?: continue
+                            val price = runCatching { BigDecimal(priceStr) }.getOrNull() ?: continue
+                            if (symbol.endsWith("USDT") && price > BigDecimal.ZERO) {
+                                put(symbol.removeSuffix("USDT"), price)
+                            }
+                        }
+                    }
+                }
+            }.getOrDefault(emptyMap())
+            if (result.isNotEmpty()) return@withContext result
+        }
+        emptyMap()
+    }
+
+    suspend fun fetchBybitSpotTickers(symbols: List<String>): Map<String, BigDecimal> = withContext(Dispatchers.IO) {
+        if (symbols.isEmpty()) return@withContext emptyMap()
+        val wantedPairs = symbols.map { "${it.uppercase()}USDT" }.toSet()
         runCatching {
             val request = Request.Builder()
-                .url("https://api.binance.com/api/v3/ticker/price?symbols=$encoded")
+                .url("https://api.bybit.com/v5/market/tickers?category=spot")
                 .header("User-Agent", userAgent)
                 .get()
                 .build()
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use emptyMap()
                 val body = response.body?.string() ?: return@use emptyMap()
-                val arr = json.parseToJsonElement(body).jsonArray
+                val list = json.parseToJsonElement(body).jsonObject["result"]
+                    ?.jsonObject?.get("list")?.jsonArray ?: return@use emptyMap()
                 buildMap {
-                    for (item in arr) {
+                    for (item in list) {
                         val obj = item as? JsonObject ?: continue
                         val symbol = obj["symbol"]?.jsonPrimitive?.content ?: continue
-                        val priceStr = obj["price"]?.jsonPrimitive?.content ?: continue
+                        if (symbol !in wantedPairs) continue
+                        val priceStr = obj["lastPrice"]?.jsonPrimitive?.content ?: continue
                         val price = runCatching { BigDecimal(priceStr) }.getOrNull() ?: continue
-                        if (symbol.endsWith("USDT") && price > BigDecimal.ZERO) {
+                        if (price > BigDecimal.ZERO) {
                             put(symbol.removeSuffix("USDT"), price)
                         }
                     }
@@ -181,25 +220,65 @@ class ExchangeRateApiClient @Inject constructor(
         }.getOrDefault(emptyMap())
     }
 
-    suspend fun fetchSingleCryptoUsdtPrice(symbol: String): BigDecimal? = withContext(Dispatchers.IO) {
-        val pair = "${symbol.uppercase()}USDT"
-        // Try Binance first
-        val binance = runCatching {
+    suspend fun fetchCoinGeckoSpotTickers(symbols: List<String>): Map<String, BigDecimal> = withContext(Dispatchers.IO) {
+        val idBySymbol = mapOf(
+            "BTC" to "bitcoin",
+            "ETH" to "ethereum",
+            "SOL" to "solana",
+            "TON" to "the-open-network",
+            "BNB" to "binancecoin",
+            "USDC" to "usd-coin",
+            "TRX" to "tron",
+            "XRP" to "ripple"
+        )
+        val requested = symbols.map { it.uppercase() }.filter { it in idBySymbol }
+        if (requested.isEmpty()) return@withContext emptyMap()
+        val idsParam = requested.joinToString(",") { idBySymbol.getValue(it) }
+        runCatching {
             val request = Request.Builder()
-                .url("https://api.binance.com/api/v3/ticker/price?symbol=$pair")
+                .url("https://api.coingecko.com/api/v3/simple/price?ids=$idsParam&vs_currencies=usd")
                 .header("User-Agent", userAgent)
                 .get()
                 .build()
             okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val body = response.body?.string() ?: return@use null
-                val priceStr = json.parseToJsonElement(body).jsonObject["price"]?.jsonPrimitive?.content
-                priceStr?.let { runCatching { BigDecimal(it) }.getOrNull() }?.takeIf { it > BigDecimal.ZERO }
+                if (!response.isSuccessful) return@use emptyMap()
+                val body = response.body?.string() ?: return@use emptyMap()
+                val root = json.parseToJsonElement(body).jsonObject
+                buildMap {
+                    for (sym in requested) {
+                        val cgId = idBySymbol.getValue(sym)
+                        val usd = root[cgId]?.jsonObject?.get("usd")?.jsonPrimitive?.doubleOrNull ?: continue
+                        if (usd > 0.0) put(sym, BigDecimal.valueOf(usd))
+                    }
+                }
             }
-        }.getOrNull()
-        if (binance != null) return@withContext binance
+        }.getOrDefault(emptyMap())
+    }
 
-        // Fallback to Bybit public ticker
+    suspend fun fetchSingleCryptoUsdtPrice(symbol: String): BigDecimal? = withContext(Dispatchers.IO) {
+        val pair = "${symbol.uppercase()}USDT"
+        // 1. Binance Vision public mirror
+        for (url in listOf(
+            "https://data-api.binance.vision/api/v3/ticker/price?symbol=$pair",
+            "https://api.binance.com/api/v3/ticker/price?symbol=$pair"
+        )) {
+            val price = runCatching {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .get()
+                    .build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val body = response.body?.string() ?: return@use null
+                    val priceStr = json.parseToJsonElement(body).jsonObject["price"]?.jsonPrimitive?.content
+                    priceStr?.let { runCatching { BigDecimal(it) }.getOrNull() }?.takeIf { it > BigDecimal.ZERO }
+                }
+            }.getOrNull()
+            if (price != null) return@withContext price
+        }
+
+        // 2. Fallback to Bybit public ticker
         runCatching {
             val request = Request.Builder()
                 .url("https://api.bybit.com/v5/market/tickers?category=spot&symbol=$pair")

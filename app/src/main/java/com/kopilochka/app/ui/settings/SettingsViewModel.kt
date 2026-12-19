@@ -283,6 +283,11 @@ class SettingsViewModel @Inject constructor(
         val res = parserEngine.parse(packageName, title, text, rules)
         lastSimulationResult.value = when (res) {
             is ParseResult.Ignored -> "ИГНОР (правило: ${res.ruleName})"
+            is ParseResult.Suggested -> buildString {
+                append("ПОДСКАЗКА (${res.reason})\n")
+                append("Тип: ${res.type}  •  Сумма: ${res.amount.stripTrailingZeros().toPlainString()} ${res.currency}")
+                res.balanceAfter?.let { append("\nБаланс: ${it.stripTrailingZeros().toPlainString()}") }
+            }
             ParseResult.Unparsed -> "НЕ РАСПОЗНАНО — попадёт во Входящие"
             is ParseResult.Matched -> buildString {
                 append("РАСПОЗНАНО (${res.ruleName})\n")
@@ -384,5 +389,16 @@ class SettingsViewModel @Inject constructor(
 
     fun setUseDynamicColor(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setUseDynamicColor(enabled) }
+    }
+
+    fun autoBindInstalledPackages(installedPackages: Set<String>) {
+        viewModelScope.launch {
+            val count = repository.autoBindInstalledPackages(installedPackages)
+            statusMessage.value = if (count > 0) {
+                "Обновлено пакетов: $count"
+            } else {
+                "Все установленные банки и биржи уже привязаны"
+            }
+        }
     }
 }

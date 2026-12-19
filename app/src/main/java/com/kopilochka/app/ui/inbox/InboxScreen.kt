@@ -12,15 +12,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,12 +44,16 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kopilochka.app.data.local.DefaultIds
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
+import com.kopilochka.app.domain.currency.CurrencyConverter
 import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.domain.model.TransactionSource
+import com.kopilochka.app.domain.model.TransactionType
+import com.kopilochka.app.domain.parser.KnownPackages
 import com.kopilochka.app.ui.components.DateFormatters
 import com.kopilochka.app.ui.components.TransactionEditorInitial
 import com.kopilochka.app.ui.components.TransactionEditorSheet
 import com.kopilochka.app.ui.theme.KopilochkaTheme
+import com.kopilochka.app.ui.theme.TabularStyle
 
 @Composable
 fun InboxScreen(
@@ -50,118 +62,183 @@ fun InboxScreen(
 ) {
     val c = KopilochkaTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     var editorInitial by remember { mutableStateOf<TransactionEditorInitial?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.bg)
-            .statusBarsPadding()
-    ) {
+    LaunchedEffect(state.statusMessage) {
+        state.statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    Scaffold(
+        containerColor = c.bg,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { padding ->
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+                .fillMaxSize()
+                .background(c.bg)
+                .statusBarsPadding()
+                .padding(bottom = padding.calculateBottomPadding())
         ) {
-            Text(
-                text = "Пуши",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = c.text
-            )
-            Text(
-                text = "Слушаем только VietinBank, Binance, Bybit и LBank",
-                style = MaterialTheme.typography.labelSmall,
-                color = c.muted
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            InboxFilter.entries.forEach { f ->
-                val active = state.filter == f
-                val label = when (f) {
-                    InboxFilter.UNPARSED -> if (state.unparsedCount > 0) "${f.label} (${state.unparsedCount})" else f.label
-                    InboxFilter.ALL -> "${f.label} (${state.allCount})"
-                    else -> f.label
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (active) c.accent else c.surface)
-                        .clickable { viewModel.setFilter(f) }
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Пуши",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = c.text
+                    )
+                    Text(
+                        text = "Слушаем только VietinBank, Binance, Bybit и LBank",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.muted
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.divider, RoundedCornerShape(999.dp))
+                        .clickable(enabled = !state.isReparsing) { viewModel.reparseUnparsed() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (state.isReparsing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.8.dp,
+                            color = c.accent
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Перепроверить",
+                            tint = c.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Text(
+                        "Перепроверить",
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
-                        color = if (active) c.onAccent else c.muted
+                        color = c.text
                     )
                 }
             }
-        }
 
-        HorizontalDivider(color = c.divider, thickness = 0.8.dp)
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
-        ) {
-            if (state.notifications.isEmpty()) {
-                item {
-                    Column(
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                InboxFilter.entries.forEach { f ->
+                    val active = state.filter == f
+                    val label = when (f) {
+                        InboxFilter.UNPARSED -> if (state.unparsedCount > 0) "${f.label} (${state.unparsedCount})" else f.label
+                        InboxFilter.ALL -> "${f.label} (${state.allCount})"
+                        else -> f.label
+                    }
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 48.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (active) c.accent else c.surface)
+                            .clickable { viewModel.setFilter(f) }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {
                         Text(
-                            "Здесь чисто",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.text
-                        )
-                        Text(
-                            "Новые уведомления от выбранных приложений появятся тут",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.muted
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (active) c.onAccent else c.muted
                         )
                     }
                 }
-            } else {
-                itemsIndexed(state.notifications, key = { _, it -> it.id }) { idx, raw ->
-                    if (idx > 0) {
-                        HorizontalDivider(color = c.divider, thickness = 0.8.dp)
-                    }
-                    FlatRawNotificationRow(
-                        raw = raw,
-                        onCreateTx = {
-                            val matchedAccount = state.accounts.firstOrNull { it.packageName == raw.packageName }
-                            editorInitial = TransactionEditorInitial(
-                                currency = matchedAccount?.defaultCurrency ?: "VND",
-                                accountId = matchedAccount?.id ?: DefaultIds.ACC_CASH_VND,
-                                note = raw.text.take(140),
-                                merchant = raw.appLabel,
-                                timestamp = raw.postTime,
-                                source = TransactionSource.NOTIFICATION.name,
-                                rawNotificationId = raw.id
+            }
+
+            HorizontalDivider(color = c.divider, thickness = 0.8.dp)
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                if (state.notifications.isEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "Здесь чисто",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.text
                             )
-                        },
-                        onToRule = {
-                            val sample = listOf(raw.title, raw.text).filter { it.isNotBlank() }.joinToString("\n")
-                            onOpenParserRule(raw.packageName, sample)
-                        },
-                        onIgnore = { viewModel.markIgnored(raw.id) }
-                    )
+                            Text(
+                                "Новые уведомления от выбранных приложений появятся тут",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(state.notifications, key = { _, it -> it.id }) { idx, raw ->
+                        if (idx > 0) {
+                            HorizontalDivider(color = c.divider, thickness = 0.8.dp)
+                        }
+                        FlatRawNotificationRow(
+                            raw = raw,
+                            onConfirmSuggestion = { viewModel.confirmSuggestion(raw) },
+                            onCreateTx = {
+                                val groupId = KnownPackages.groupIdForPackage(raw.packageName)
+                                val matchedAccount = state.accounts.firstOrNull {
+                                    it.packageName.equals(raw.packageName, true)
+                                } ?: groupId?.let { gid -> state.accounts.firstOrNull { it.id == gid } }
+                                val sugType = raw.suggestedType?.let {
+                                    runCatching { TransactionType.valueOf(it) }.getOrNull()
+                                } ?: TransactionType.EXPENSE
+                                editorInitial = TransactionEditorInitial(
+                                    type = sugType,
+                                    amount = raw.suggestedAmount?.stripTrailingZeros()?.toPlainString().orEmpty(),
+                                    currency = raw.suggestedCurrency ?: matchedAccount?.defaultCurrency ?: "VND",
+                                    accountId = matchedAccount?.id ?: DefaultIds.ACC_CASH_VND,
+                                    note = raw.text.take(140),
+                                    merchant = raw.appLabel,
+                                    timestamp = raw.postTime,
+                                    source = TransactionSource.NOTIFICATION.name,
+                                    rawNotificationId = raw.id,
+                                    rawNotificationPackage = raw.packageName,
+                                    rawNotificationTitle = raw.title,
+                                    rawNotificationText = raw.text,
+                                    rawNotificationAppLabel = raw.appLabel
+                                )
+                            },
+                            onToRule = {
+                                val sample = listOf(raw.title, raw.text).filter { it.isNotBlank() }.joinToString("\n")
+                                onOpenParserRule(raw.packageName, sample)
+                            },
+                            onIgnore = { viewModel.markIgnored(raw.id) }
+                        )
+                    }
                 }
             }
         }
@@ -174,7 +251,8 @@ fun InboxScreen(
             categories = state.categories,
             ratesMap = state.ratesMap,
             onDismiss = { editorInitial = null },
-            onSave = viewModel::createTransactionFromRaw
+            onSave = viewModel::createTransactionFromRaw,
+            onLearnParserRule = viewModel::learnParserRule
         )
     }
 }
@@ -182,15 +260,21 @@ fun InboxScreen(
 @Composable
 private fun FlatRawNotificationRow(
     raw: RawNotificationEntity,
+    onConfirmSuggestion: () -> Unit,
     onCreateTx: () -> Unit,
     onToRule: () -> Unit,
     onIgnore: () -> Unit
 ) {
     val c = KopilochkaTheme.colors
+    val hasSuggestion = raw.suggestedAmount != null && !raw.suggestedCurrency.isNullOrBlank()
     val (statusLabel, badgeBg, badgeFg) = when (raw.status) {
         RawNotificationStatus.PARSED.name -> Triple("Распознано", c.accentSoft, c.income)
         RawNotificationStatus.MANUALLY_HANDLED.name -> Triple("Вручную", c.accentSoft, c.income)
-        RawNotificationStatus.UNPARSED.name -> Triple("Не распознано", c.warnSoft, c.warnText)
+        RawNotificationStatus.UNPARSED.name -> if (hasSuggestion) {
+            Triple("Подсказка", c.accentSoft, c.accent)
+        } else {
+            Triple("Не распознано", c.warnSoft, c.warnText)
+        }
         RawNotificationStatus.DUPLICATE.name -> Triple("Дубликат", c.surface2, c.muted)
         else -> Triple("Игнор", c.surface2, c.muted)
     }
@@ -256,31 +340,67 @@ private fun FlatRawNotificationRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(c.accent)
-                        .clickable(onClick = onCreateTx)
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                ) {
-                    Text(
-                        "В операцию",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = c.onAccent
-                    )
+                if (hasSuggestion) {
+                    val sign = if (raw.suggestedType == TransactionType.INCOME.name) "+" else "−"
+                    val formatted = CurrencyConverter.formatAmount(raw.suggestedAmount!!, raw.suggestedCurrency!!)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(c.accent)
+                            .clickable(onClick = onConfirmSuggestion)
+                            .padding(horizontal = 13.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            "Подтвердить $sign$formatted",
+                            style = MaterialTheme.typography.labelMedium.merge(TabularStyle),
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.onAccent
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(c.surface)
+                            .border(1.dp, c.divider, RoundedCornerShape(999.dp))
+                            .clickable(onClick = onCreateTx)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            "Изменить",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = c.text
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(c.accent)
+                            .clickable(onClick = onCreateTx)
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            "В операцию",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.onAccent
+                        )
+                    }
                 }
+
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(c.surface)
                         .border(1.dp, c.divider, RoundedCornerShape(999.dp))
                         .clickable(onClick = onToRule)
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text(
                         "Правило",
@@ -294,7 +414,7 @@ private fun FlatRawNotificationRow(
                     style = MaterialTheme.typography.labelMedium,
                     color = c.muted,
                     modifier = Modifier
-                        .padding(start = 8.dp)
+                        .padding(horizontal = 6.dp)
                         .clickable(onClick = onIgnore)
                 )
             }

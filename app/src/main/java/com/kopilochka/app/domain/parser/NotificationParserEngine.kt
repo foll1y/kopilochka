@@ -24,13 +24,21 @@ sealed class ParseResult {
         val parsedTimestamp: Long? = null
     ) : ParseResult()
 
+    data class Suggested(
+        val type: TransactionType,
+        val amount: BigDecimal,
+        val currency: String,
+        val balanceAfter: BigDecimal? = null,
+        val reason: String
+    ) : ParseResult()
+
     data object Unparsed : ParseResult()
 }
 
 object AmountParser {
     private val whitespaceRegex = Regex("[\\s\\u00A0]+")
 
-    fun parse(raw: String?): BigDecimal? {
+    fun parse(raw: String?, currencyHint: String? = null): BigDecimal? {
         if (raw.isNullOrBlank()) return null
         val cleaned = raw.trim().replace(whitespaceRegex, "")
         if (cleaned.isEmpty()) return null
@@ -57,6 +65,17 @@ object AmountParser {
                 } else {
                     // Decimal comma: 100,50
                     cleaned.replace(",", ".")
+                }
+            }
+            lastDot >= 0 -> {
+                val dots = cleaned.count { it == '.' }
+                val digitsAfter = cleaned.length - lastDot - 1
+                val intPart = cleaned.substring(0, lastDot)
+                when {
+                    dots > 1 -> cleaned.replace(".", "") // 1.250.000
+                    digitsAfter == 3 && currencyHint.equals("VND", ignoreCase = true) && intPart != "0" ->
+                        cleaned.replace(".", "") // Vietnamese dot thousands: 148.000 VND
+                    else -> cleaned
                 }
             }
             else -> cleaned
@@ -86,7 +105,8 @@ class NotificationParserEngine {
         title: String,
         text: String,
         rules: List<ParserRuleEntity>,
-        zoneId: ZoneId = ZoneId.of("Asia/Ho_Chi_Minh")
+        zoneId: ZoneId = ZoneId.of("Asia/Ho_Chi_Minh"),
+        useHeuristicFallback: Boolean = true
     ): ParseResult {
         val combined = buildCombinedText(title, text)
         if (combined.isBlank()) return ParseResult.Unparsed
@@ -94,7 +114,7 @@ class NotificationParserEngine {
         val applicable = rules.filter {
             it.isEnabled &&
                 it.deletedAt == null &&
-                (it.packageName.isBlank() || it.packageName == packageName)
+                KnownPackages.matchesRulePackage(it.packageName, packageName)
         }
 
         val ignoreRules = applicable
@@ -116,21 +136,18 @@ class NotificationParserEngine {
             val regex = compileSafely(rule.regexPattern) ?: continue
             val match = regex.find(combined) ?: continue
 
-            val amountRaw = groupOrNull(match, rule.amountGroup)
-            val amount = AmountParser.parse(amountRaw) ?: continue
-            if (amount.compareTo(BigDecimal.ZERO) <= 0) continue
-
-            val currencyCandidate = (groupOrNull(match, rule.currencyGroup) ?: rule.fixedCurrency)
-                ?.trim()
-                ?.uppercase()
-                ?: continue
-
+            val rawCurrency = groupOrNull(match, rule.currencyGroup) ?: rule.fixedCurrency ?: continue
+            val currencyCandidate = SmartFinancialHeuristicParser.normalizeCurrency(rawCurrency) ?: continue
             if (!isValidCurrency(currencyCandidate)) continue
+
+            val amountRaw = groupOrNull(match, rule.amountGroup)
+            val amount = AmountParser.parse(amountRaw, currencyCandidate) ?: continue
+            if (amount.compareTo(BigDecimal.ZERO) <= 0) continue
 
             val signRaw = groupOrNull(match, rule.signGroup)?.trim()
             val txType = resolveTransactionType(rule.transactionType, signRaw)
 
-            val balanceAfter = AmountParser.parse(groupOrNull(match, rule.balanceGroup))
+            val balanceAfter = AmountParser.parse(groupOrNull(match, rule.balanceGroup), currencyCandidate)
             val accountNumber = groupOrNull(match, rule.accountNumberGroup)?.trim()?.takeIf { it.isNotEmpty() }
             val note = groupOrNull(match, rule.noteGroup)?.trim()?.takeIf { it.isNotEmpty() }
             val parsedTs = parseTimestamp(
@@ -152,7 +169,12 @@ class NotificationParserEngine {
             )
         }
 
-        return ParseResult.Unparsed
+        // Level 2 fallback: offline bidirectional heuristic parser
+        return if (useHeuristicFallback) {
+            SmartFinancialHeuristicParser.analyze(title, text)
+        } else {
+            ParseResult.Unparsed
+        }
     }
 
     fun isValidCurrency(code: String): Boolean {

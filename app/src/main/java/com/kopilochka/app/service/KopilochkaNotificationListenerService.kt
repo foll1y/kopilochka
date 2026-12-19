@@ -8,6 +8,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.kopilochka.app.data.local.dao.AccountDao
 import com.kopilochka.app.data.preferences.UserPreferencesRepository
+import com.kopilochka.app.domain.parser.KnownPackages
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,12 @@ class KopilochkaNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         _isConnected.value = true
+        // Scan active notifications once upon connect so pushes arrived just before connect aren't missed
+        serviceScope.launch {
+            runCatching { activeNotifications?.toList().orEmpty() }
+                .getOrDefault(emptyList())
+                .forEach { handleStatusBarNotification(it) }
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -40,38 +47,90 @@ class KopilochkaNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val statusBar = sbn ?: return
+        serviceScope.launch {
+            handleStatusBarNotification(statusBar)
+        }
+    }
+
+    private suspend fun handleStatusBarNotification(statusBar: StatusBarNotification) {
         val pkg = statusBar.packageName ?: return
         if (pkg == applicationContext.packageName) return
 
         val notification = statusBar.notification ?: return
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
+        val trackedPackages = buildTrackedPackageSet()
+        if (!isPackageTracked(pkg, trackedPackages)) return
+
         val extras = notification.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val titleBig = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim()
+        val normalTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+        val title = titleBig?.takeIf { it.isNotEmpty() } ?: normalTitle.orEmpty()
+
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+            .orEmpty()
+
+        val appLabel = resolveAppLabel(pkg)
+
+        if (textLines.isNotEmpty()) {
+            // InboxStyle grouped push: process each line independently so none get swallowed
+            textLines.forEachIndexed { idx, line ->
+                notificationProcessor.process(
+                    packageName = pkg,
+                    appLabel = appLabel,
+                    title = title,
+                    text = line,
+                    postTime = statusBar.postTime + idx
+                )
+            }
+            return
+        }
+
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
         val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
-        val text = bigText?.takeIf { it.isNotEmpty() } ?: normalText.orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
+        val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim()
+
+        val primaryBody = bigText?.takeIf { it.isNotEmpty() } ?: normalText.orEmpty()
+        val text = buildString {
+            append(primaryBody)
+            if (!subText.isNullOrEmpty() && !primaryBody.contains(subText)) {
+                if (isNotEmpty()) append('\n')
+                append(subText)
+            }
+            if (!summaryText.isNullOrEmpty() && !primaryBody.contains(summaryText) && summaryText != subText) {
+                if (isNotEmpty()) append('\n')
+                append(summaryText)
+            }
+        }.trim()
 
         if (title.isEmpty() && text.isEmpty()) return
 
-        serviceScope.launch {
-            val trackedPackages = buildSet {
-                accountDao.getActive()
-                    .filter { it.isEnabled && !it.packageName.isNullOrBlank() }
-                    .forEach { add(it.packageName!!) }
-                addAll(prefsRepo.current().extraTrackedPackages)
-            }
-            if (pkg !in trackedPackages) return@launch
+        notificationProcessor.process(
+            packageName = pkg,
+            appLabel = appLabel,
+            title = title,
+            text = text,
+            postTime = statusBar.postTime
+        )
+    }
 
-            val appLabel = resolveAppLabel(pkg)
-            notificationProcessor.process(
-                packageName = pkg,
-                appLabel = appLabel,
-                title = title,
-                text = text,
-                postTime = statusBar.postTime
-            )
-        }
+    private suspend fun buildTrackedPackageSet(): Set<String> = buildSet {
+        accountDao.getActive()
+            .filter { it.isEnabled }
+            .forEach { acc ->
+                acc.packageName?.takeIf { it.isNotBlank() }?.let { add(it.lowercase()) }
+                KnownPackages.allKnownAliasesFor(acc.id).forEach { add(it.lowercase()) }
+            }
+        prefsRepo.current().extraTrackedPackages.forEach { add(it.lowercase()) }
+    }
+
+    private fun isPackageTracked(packageName: String, trackedSet: Set<String>): Boolean {
+        val lower = packageName.lowercase()
+        if (lower in trackedSet) return true
+        val group = KnownPackages.groupForPackage(lower) ?: return false
+        return group.aliases.any { it.lowercase() in trackedSet }
     }
 
     private fun resolveAppLabel(packageName: String): String {

@@ -130,13 +130,34 @@ class ExchangeRateRepository @Inject constructor(
             rubSourceUsed = rubPair.second
         }
 
-        // 4. Crypto spot -> USDT
-        val spotPrices = apiClient.fetchBinanceSpotTickers(trackedSpotSymbols)
-        if (spotPrices.isEmpty()) {
-            errors += "Спот-тикеры Binance недоступны"
+        // 4. Crypto spot -> USDT waterfall (Binance Vision/Spot -> Bybit Spot -> CoinGecko)
+        val collectedSpots = linkedMapOf<String, Pair<BigDecimal, String>>()
+        val binancePrices = apiClient.fetchBinanceSpotTickers(trackedSpotSymbols)
+        binancePrices.forEach { (symbol, price) ->
+            collectedSpots[symbol] = price to "BINANCE_SPOT"
+        }
+
+        val missingAfterBinance = trackedSpotSymbols.filter { it !in collectedSpots }
+        if (missingAfterBinance.isNotEmpty()) {
+            val bybitPrices = apiClient.fetchBybitSpotTickers(missingAfterBinance)
+            bybitPrices.forEach { (symbol, price) ->
+                collectedSpots[symbol] = price to "BYBIT_SPOT"
+            }
+        }
+
+        val missingAfterBybit = trackedSpotSymbols.filter { it !in collectedSpots }
+        if (missingAfterBybit.isNotEmpty()) {
+            val cgPrices = apiClient.fetchCoinGeckoSpotTickers(missingAfterBybit)
+            cgPrices.forEach { (symbol, price) ->
+                collectedSpots[symbol] = price to "COINGECKO"
+            }
+        }
+
+        if (collectedSpots.isEmpty()) {
+            errors += "Спот-тикеры недоступны"
         } else {
-            spotPrices.forEach { (symbol, usdtPerUnit) ->
-                toSave += buildCryptoEntity(symbol, usdtPerUnit, "BINANCE_SPOT", now)
+            collectedSpots.forEach { (symbol, pair) ->
+                toSave += buildCryptoEntity(symbol, pair.first, pair.second, now)
             }
         }
 

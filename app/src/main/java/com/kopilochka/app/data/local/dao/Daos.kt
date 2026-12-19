@@ -148,6 +148,9 @@ interface RawNotificationDao {
     @Query("SELECT * FROM raw_notifications WHERE contentHash = :hash AND postTime >= :sinceTime AND deletedAt IS NULL LIMIT 1")
     suspend fun findRecentDuplicate(hash: String, sinceTime: Long): RawNotificationEntity?
 
+    @Query("SELECT * FROM raw_notifications WHERE deletedAt IS NULL AND status = 'UNPARSED' ORDER BY postTime ASC")
+    suspend fun getUnparsed(): List<RawNotificationEntity>
+
     @Query("SELECT * FROM raw_notifications WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): RawNotificationEntity?
 
@@ -183,6 +186,15 @@ interface TransactionDao {
 
     @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND linkedTransactionId IS NULL AND timestamp BETWEEN :startMs AND :endMs")
     suspend fun getUnlinkedCandidatesBetween(startMs: Long, endMs: Long): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND accountId = :accountId AND type = :type AND UPPER(originalCurrency) = UPPER(:currency) AND timestamp BETWEEN :startMs AND :endMs")
+    suspend fun findSemanticCandidates(
+        accountId: String,
+        type: String,
+        currency: String,
+        startMs: Long,
+        endMs: Long
+    ): List<TransactionEntity>
 
     @Query("SELECT * FROM transactions")
     suspend fun getAllIncludingDeleted(): List<TransactionEntity>

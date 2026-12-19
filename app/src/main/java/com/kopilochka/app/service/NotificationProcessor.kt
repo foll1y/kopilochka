@@ -17,6 +17,7 @@ import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.domain.model.TransactionSource
 import com.kopilochka.app.domain.model.TransactionType
 import com.kopilochka.app.domain.model.UuidGenerator
+import com.kopilochka.app.domain.parser.KnownPackages
 import com.kopilochka.app.domain.parser.NotificationParserEngine
 import com.kopilochka.app.domain.parser.ParseResult
 import com.kopilochka.app.domain.transfer.P2pTransferDetector
@@ -31,6 +32,13 @@ data class ProcessingOutcome(
     val matchedRuleName: String? = null,
     val suggestedTransferLinkId: String? = null,
     val message: String
+)
+
+data class ReparseSummary(
+    val totalChecked: Int,
+    val newlyParsed: Int,
+    val newlyIgnored: Int,
+    val newlySuggested: Int
 )
 
 @Singleton
@@ -60,7 +68,7 @@ class NotificationProcessor @Inject constructor(
         val contentHash = computeHash(packageName, title, text)
         val rawId = UuidGenerator.newId(now)
 
-        // 1. Deduplication within 60-second window
+        // 1. Exact hash deduplication within 60-second window
         val duplicate = rawNotificationDao.findRecentDuplicate(
             hash = contentHash,
             sinceTime = postTime - DEDUP_WINDOW_MS
@@ -87,7 +95,7 @@ class NotificationProcessor @Inject constructor(
             )
         }
 
-        // 2. Run parser rules
+        // 2. Run parser rules (+ Level 2 heuristic fallback)
         val rules = parserRuleDao.getActive()
         val parseResult = parserEngine.parse(
             packageName = packageName,
@@ -96,59 +104,164 @@ class NotificationProcessor @Inject constructor(
             rules = rules
         )
 
+        val rawBase = RawNotificationEntity(
+            id = rawId,
+            packageName = packageName,
+            appLabel = appLabel,
+            title = title,
+            text = text,
+            postTime = postTime,
+            contentHash = contentHash,
+            status = RawNotificationStatus.UNPARSED.name,
+            createdAt = now,
+            updatedAt = now
+        )
+
+        return applyParseResult(
+            raw = rawBase,
+            parseResult = parseResult,
+            now = now,
+            allowNetworkRateLookup = allowNetworkRateLookup
+        )
+    }
+
+    suspend fun reparseUnparsedNotifications(allowNetworkRateLookup: Boolean = false): ReparseSummary {
+        databaseSeeder.ensureSeeded()
+        val rules = parserRuleDao.getActive()
+        val unparsedList = rawNotificationDao.getUnparsed()
+        val now = System.currentTimeMillis()
+
+        var newlyParsed = 0
+        var newlyIgnored = 0
+        var newlySuggested = 0
+
+        for (raw in unparsedList) {
+            val parseResult = parserEngine.parse(
+                packageName = raw.packageName,
+                title = raw.title,
+                text = raw.text,
+                rules = rules
+            )
+            val outcome = applyParseResult(
+                raw = raw,
+                parseResult = parseResult,
+                now = now,
+                allowNetworkRateLookup = allowNetworkRateLookup
+            )
+            when (outcome.status) {
+                RawNotificationStatus.PARSED -> newlyParsed++
+                RawNotificationStatus.IGNORED, RawNotificationStatus.DUPLICATE -> newlyIgnored++
+                RawNotificationStatus.UNPARSED -> {
+                    if (parseResult is ParseResult.Suggested) newlySuggested++
+                }
+                else -> Unit
+            }
+        }
+
+        return ReparseSummary(
+            totalChecked = unparsedList.size,
+            newlyParsed = newlyParsed,
+            newlyIgnored = newlyIgnored,
+            newlySuggested = newlySuggested
+        )
+    }
+
+    private suspend fun applyParseResult(
+        raw: RawNotificationEntity,
+        parseResult: ParseResult,
+        now: Long,
+        allowNetworkRateLookup: Boolean
+    ): ProcessingOutcome {
         return when (parseResult) {
             is ParseResult.Ignored -> {
                 rawNotificationDao.upsert(
-                    RawNotificationEntity(
-                        id = rawId,
-                        packageName = packageName,
-                        appLabel = appLabel,
-                        title = title,
-                        text = text,
-                        postTime = postTime,
-                        contentHash = contentHash,
+                    raw.copy(
                         status = RawNotificationStatus.IGNORED.name,
                         matchedRuleId = parseResult.ruleId,
-                        createdAt = now,
+                        suggestedType = null,
+                        suggestedAmount = null,
+                        suggestedCurrency = null,
                         updatedAt = now
                     )
                 )
                 ProcessingOutcome(
                     status = RawNotificationStatus.IGNORED,
-                    rawNotificationId = rawId,
+                    rawNotificationId = raw.id,
                     matchedRuleName = parseResult.ruleName,
-                    message = "Игнорировано правилом: ${parseResult.ruleName}"
+                    message = "Игнорировано: ${parseResult.ruleName}"
                 )
             }
 
-            is ParseResult.Unparsed -> {
+            is ParseResult.Suggested -> {
                 rawNotificationDao.upsert(
-                    RawNotificationEntity(
-                        id = rawId,
-                        packageName = packageName,
-                        appLabel = appLabel,
-                        title = title,
-                        text = text,
-                        postTime = postTime,
-                        contentHash = contentHash,
+                    raw.copy(
                         status = RawNotificationStatus.UNPARSED.name,
-                        createdAt = now,
+                        suggestedType = parseResult.type.name,
+                        suggestedAmount = parseResult.amount,
+                        suggestedCurrency = parseResult.currency,
                         updatedAt = now
                     )
                 )
                 ProcessingOutcome(
                     status = RawNotificationStatus.UNPARSED,
-                    rawNotificationId = rawId,
+                    rawNotificationId = raw.id,
+                    message = "Подготовлена подсказка: ${parseResult.amount.stripTrailingZeros().toPlainString()} ${parseResult.currency}"
+                )
+            }
+
+            is ParseResult.Unparsed -> {
+                rawNotificationDao.upsert(
+                    raw.copy(
+                        status = RawNotificationStatus.UNPARSED.name,
+                        updatedAt = now
+                    )
+                )
+                ProcessingOutcome(
+                    status = RawNotificationStatus.UNPARSED,
+                    rawNotificationId = raw.id,
                     message = "Не распознано — сохранено во Входящие"
                 )
             }
 
             is ParseResult.Matched -> {
                 val accounts = accountDao.getActive()
-                val account = accounts.firstOrNull { it.packageName == packageName && it.isEnabled }
-                    ?: accounts.firstOrNull { it.packageName == packageName }
+                val canonicalGroupId = KnownPackages.groupIdForPackage(raw.packageName)
+                val account = accounts.firstOrNull { it.packageName.equals(raw.packageName, true) && it.isEnabled }
+                    ?: accounts.firstOrNull { it.packageName.equals(raw.packageName, true) }
+                    ?: canonicalGroupId?.let { gid -> accounts.firstOrNull { it.id == gid } }
                     ?: accounts.firstOrNull { it.id == DefaultIds.ACC_CASH_VND }
                     ?: accounts.first()
+
+                val txTimestamp = parseResult.parsedTimestamp ?: raw.postTime
+
+                // 3-minute semantic deduplication (same account + type + currency + exact amount)
+                val semanticDup = transactionDao.findSemanticCandidates(
+                    accountId = account.id,
+                    type = parseResult.type.name,
+                    currency = parseResult.currency,
+                    startMs = txTimestamp - SEMANTIC_DEDUP_WINDOW_MS,
+                    endMs = txTimestamp + SEMANTIC_DEDUP_WINDOW_MS
+                ).firstOrNull { it.originalAmount.compareTo(parseResult.amount) == 0 }
+
+                if (semanticDup != null) {
+                    rawNotificationDao.upsert(
+                        raw.copy(
+                            status = RawNotificationStatus.DUPLICATE.name,
+                            matchedRuleId = parseResult.ruleId,
+                            transactionId = semanticDup.id,
+                            suggestedType = null,
+                            suggestedAmount = null,
+                            suggestedCurrency = null,
+                            updatedAt = now
+                        )
+                    )
+                    return ProcessingOutcome(
+                        status = RawNotificationStatus.DUPLICATE,
+                        rawNotificationId = raw.id,
+                        transactionId = semanticDup.id,
+                        message = "Семантический дубликат пропущен"
+                    )
+                }
 
                 val sourceType = runCatching { AccountSourceType.valueOf(account.sourceType) }
                     .getOrDefault(AccountSourceType.BANK)
@@ -180,7 +293,7 @@ class NotificationProcessor @Inject constructor(
 
                 // Auto-categorize
                 val categoryRules = categoryRuleDao.getActiveEnabled()
-                val categorySearchText = listOfNotNull(parseResult.note, title, text).joinToString(" ")
+                val categorySearchText = listOfNotNull(parseResult.note, raw.title, raw.text).joinToString(" ")
                 val categoryId = categoryMatcher.matchCategoryId(
                     text = categorySearchText,
                     rules = categoryRules,
@@ -188,7 +301,7 @@ class NotificationProcessor @Inject constructor(
                     transactionType = parseResult.type
                 )
 
-                val txId = UuidGenerator.newId(parseResult.parsedTimestamp ?: postTime)
+                val txId = UuidGenerator.newId(txTimestamp)
                 val tx = TransactionEntity(
                     id = txId,
                     type = parseResult.type.name,
@@ -201,28 +314,23 @@ class NotificationProcessor @Inject constructor(
                     accountId = account.id,
                     categoryId = categoryId,
                     merchant = extractMerchant(parseResult.note, account),
-                    note = parseResult.note ?: title.ifBlank { text }.take(140),
-                    timestamp = parseResult.parsedTimestamp ?: postTime,
+                    note = parseResult.note ?: raw.title.ifBlank { raw.text }.take(140),
+                    timestamp = txTimestamp,
                     source = TransactionSource.NOTIFICATION.name,
-                    rawNotificationId = rawId,
+                    rawNotificationId = raw.id,
                     createdAt = now,
                     updatedAt = now
                 )
 
                 // Save raw notification and transaction
                 rawNotificationDao.upsert(
-                    RawNotificationEntity(
-                        id = rawId,
-                        packageName = packageName,
-                        appLabel = appLabel,
-                        title = title,
-                        text = text,
-                        postTime = postTime,
-                        contentHash = contentHash,
+                    raw.copy(
                         status = RawNotificationStatus.PARSED.name,
                         matchedRuleId = parseResult.ruleId,
                         transactionId = txId,
-                        createdAt = now,
+                        suggestedType = null,
+                        suggestedAmount = null,
+                        suggestedCurrency = null,
                         updatedAt = now
                     )
                 )
@@ -251,7 +359,7 @@ class NotificationProcessor @Inject constructor(
 
                 ProcessingOutcome(
                     status = RawNotificationStatus.PARSED,
-                    rawNotificationId = rawId,
+                    rawNotificationId = raw.id,
                     transactionId = txId,
                     matchedRuleName = parseResult.ruleName,
                     suggestedTransferLinkId = match?.id,
@@ -276,6 +384,7 @@ class NotificationProcessor @Inject constructor(
 
     companion object {
         private const val DEDUP_WINDOW_MS = 60_000L
+        private const val SEMANTIC_DEDUP_WINDOW_MS = 3 * 60_000L
         private const val P2P_WINDOW_MS = 20 * 60_000L
     }
 }
