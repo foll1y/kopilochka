@@ -53,6 +53,20 @@
    ```
    Готовый файл появится в `app/build/outputs/apk/release/app-release.apk`.
 
+## Автосборка релизов через GitHub Actions
+
+В репозитории настроен workflow [`.github/workflows/release.yml`](.github/workflows/release.yml), который запускается:
+- автоматически при пуше любого тега вида `v*` (например, `v1.0.1`);
+- вручную из вкладки **Actions → Build & Release APK → Run workflow**.
+
+Для подписанной release-сборки добавьте в **Settings → Secrets and variables → Actions** четыре секрета:
+- `KEYSTORE_BASE64` — содержимое `keystore/kopilochka-release.jks` в base64 (`base64 -w0 kopilochka-release.jks`);
+- `KEYSTORE_PASSWORD` — пароль keystore;
+- `KEY_ALIAS` — alias ключа (`kopilochka`);
+- `KEY_PASSWORD` — пароль ключа.
+
+Если секреты не заданы (например, в форке), workflow соберёт `debug` APK и всё равно приложит его к релизу.
+
 ## После установки
 
 1. Выдайте доступ в **Ещё → Доступ к уведомлениям**.
