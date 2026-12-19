@@ -1,0 +1,203 @@
+package com.kopilochka.app.domain.parser
+
+import com.kopilochka.app.data.local.entity.ParserRuleEntity
+import com.kopilochka.app.domain.model.ParserRuleAction
+import com.kopilochka.app.domain.model.ParserTransactionType
+import com.kopilochka.app.domain.model.TransactionType
+import java.math.BigDecimal
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+sealed class ParseResult {
+    data class Ignored(val ruleId: String, val ruleName: String) : ParseResult()
+
+    data class Matched(
+        val ruleId: String,
+        val ruleName: String,
+        val type: TransactionType,
+        val amount: BigDecimal,
+        val currency: String,
+        val balanceAfter: BigDecimal? = null,
+        val accountNumber: String? = null,
+        val note: String? = null,
+        val parsedTimestamp: Long? = null
+    ) : ParseResult()
+
+    data object Unparsed : ParseResult()
+}
+
+object AmountParser {
+    private val whitespaceRegex = Regex("[\\s\\u00A0]+")
+
+    fun parse(raw: String?): BigDecimal? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().replace(whitespaceRegex, "")
+        if (cleaned.isEmpty()) return null
+
+        val lastComma = cleaned.lastIndexOf(',')
+        val lastDot = cleaned.lastIndexOf('.')
+
+        val normalized = when {
+            lastComma >= 0 && lastDot >= 0 -> {
+                if (lastComma > lastDot) {
+                    // European format: 1.250,50
+                    cleaned.replace(".", "").replace(",", ".")
+                } else {
+                    // US / VN bank format: 1,250.50
+                    cleaned.replace(",", "")
+                }
+            }
+            lastComma >= 0 -> {
+                val commas = cleaned.count { it == ',' }
+                val digitsAfter = cleaned.length - lastComma - 1
+                if (commas > 1 || digitsAfter == 3) {
+                    // Thousands separators: 148,000 or 1,250,000
+                    cleaned.replace(",", "")
+                } else {
+                    // Decimal comma: 100,50
+                    cleaned.replace(",", ".")
+                }
+            }
+            else -> cleaned
+        }
+
+        return runCatching {
+            val value = BigDecimal(normalized)
+            if (value.compareTo(BigDecimal.ZERO) < 0) null else value
+        }.getOrNull()
+    }
+}
+
+class NotificationParserEngine {
+
+    private val currencyStopwords = setOf(
+        "VIA", "THE", "FOR", "AND", "HAS", "WAS", "FROM", "WITH", "QR", "PAY",
+        "APP", "NEW", "NOW", "YOU", "YOUR", "INTO", "ONTO", "FEE", "AT", "IN",
+        "ON", "TO", "OF", "IS", "BE", "OR", "BY", "AS", "AN", "IT", "NO", "OK",
+        "MIN", "MAX", "TOP", "UP", "OUT", "ALL", "DAY", "PER", "SEC", "BUY",
+        "SELL", "P2P", "OTC", "KYC", "VIP", "API", "SMS", "OTP", "PIN", "URL"
+    )
+
+    private val currencyCodeRegex = Regex("^[A-Z]{2,10}$")
+
+    fun parse(
+        packageName: String,
+        title: String,
+        text: String,
+        rules: List<ParserRuleEntity>,
+        zoneId: ZoneId = ZoneId.of("Asia/Ho_Chi_Minh")
+    ): ParseResult {
+        val combined = buildCombinedText(title, text)
+        if (combined.isBlank()) return ParseResult.Unparsed
+
+        val applicable = rules.filter {
+            it.isEnabled &&
+                it.deletedAt == null &&
+                (it.packageName.isBlank() || it.packageName == packageName)
+        }
+
+        val ignoreRules = applicable
+            .filter { it.action == ParserRuleAction.IGNORE.name }
+            .sortedBy { it.priority }
+
+        for (rule in ignoreRules) {
+            val regex = compileSafely(rule.regexPattern) ?: continue
+            if (regex.containsMatchIn(combined)) {
+                return ParseResult.Ignored(rule.id, rule.name)
+            }
+        }
+
+        val matchRules = applicable
+            .filter { it.action == ParserRuleAction.MATCH.name }
+            .sortedBy { it.priority }
+
+        for (rule in matchRules) {
+            val regex = compileSafely(rule.regexPattern) ?: continue
+            val match = regex.find(combined) ?: continue
+
+            val amountRaw = groupOrNull(match, rule.amountGroup)
+            val amount = AmountParser.parse(amountRaw) ?: continue
+            if (amount.compareTo(BigDecimal.ZERO) <= 0) continue
+
+            val currencyCandidate = (groupOrNull(match, rule.currencyGroup) ?: rule.fixedCurrency)
+                ?.trim()
+                ?.uppercase()
+                ?: continue
+
+            if (!isValidCurrency(currencyCandidate)) continue
+
+            val signRaw = groupOrNull(match, rule.signGroup)?.trim()
+            val txType = resolveTransactionType(rule.transactionType, signRaw)
+
+            val balanceAfter = AmountParser.parse(groupOrNull(match, rule.balanceGroup))
+            val accountNumber = groupOrNull(match, rule.accountNumberGroup)?.trim()?.takeIf { it.isNotEmpty() }
+            val note = groupOrNull(match, rule.noteGroup)?.trim()?.takeIf { it.isNotEmpty() }
+            val parsedTs = parseTimestamp(
+                dateRaw = groupOrNull(match, rule.dateGroup),
+                dateFormat = rule.dateFormat,
+                zoneId = zoneId
+            )
+
+            return ParseResult.Matched(
+                ruleId = rule.id,
+                ruleName = rule.name,
+                type = txType,
+                amount = amount,
+                currency = currencyCandidate,
+                balanceAfter = balanceAfter,
+                accountNumber = accountNumber,
+                note = note,
+                parsedTimestamp = parsedTs
+            )
+        }
+
+        return ParseResult.Unparsed
+    }
+
+    fun isValidCurrency(code: String): Boolean {
+        return currencyCodeRegex.matches(code) && code !in currencyStopwords
+    }
+
+    private fun buildCombinedText(title: String, text: String): String {
+        val cleanTitle = title.trim()
+        val cleanText = text.trim()
+        return when {
+            cleanTitle.isEmpty() -> cleanText
+            cleanText.isEmpty() -> cleanTitle
+            cleanText.startsWith(cleanTitle) -> cleanText
+            else -> "$cleanTitle\n$cleanText"
+        }
+    }
+
+    private fun resolveTransactionType(ruleType: String, sign: String?): TransactionType {
+        return when (ruleType) {
+            ParserTransactionType.EXPENSE.name -> TransactionType.EXPENSE
+            ParserTransactionType.INCOME.name -> TransactionType.INCOME
+            ParserTransactionType.TRANSFER.name -> TransactionType.TRANSFER
+            else -> when {
+                sign == "-" || sign == "−" -> TransactionType.EXPENSE
+                sign == "+" -> TransactionType.INCOME
+                else -> TransactionType.EXPENSE
+            }
+        }
+    }
+
+    private fun groupOrNull(match: MatchResult, groupIndex: Int): String? {
+        if (groupIndex <= 0 || groupIndex >= match.groupValues.size) return null
+        return match.groupValues[groupIndex].takeIf { it.isNotEmpty() }
+    }
+
+    private fun parseTimestamp(dateRaw: String?, dateFormat: String?, zoneId: ZoneId): Long? {
+        if (dateRaw.isNullOrBlank() || dateFormat.isNullOrBlank()) return null
+        return runCatching {
+            val formatter = DateTimeFormatter.ofPattern(dateFormat)
+            val ldt = LocalDateTime.parse(dateRaw.trim(), formatter)
+            ldt.atZone(zoneId).toInstant().toEpochMilli()
+        }.getOrNull()
+    }
+
+    private fun compileSafely(pattern: String): Regex? {
+        return runCatching { Regex(pattern) }.getOrNull()
+    }
+}

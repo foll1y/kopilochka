@@ -1,0 +1,25 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Coin slot -->
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M48,26h12a2,2 0 0,1 0,4h-12a2,2 0 0,1 0,-4z" />
+    <!-- Coin -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M54,18a6,6 0 1,0 0,12a6,6 0 1,0 0,-12z" />
+    <!-- Piggy / jar rounded body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,42c0,-6.6 5.4,-12 12,-12h16c6.6,0 12,5.4 12,12v22c0,8.8 -7.2,16 -16,16h-8c-8.8,0 -16,-7.2 -16,-16z" />
+    <!-- Coin rim accent inside jar -->
+    <path
+        android:fillColor="#0F766E"
+        android:pathData="M54,44c-6.6,0 -12,5.4 -12,12s5.4,12 12,12s12,-5.4 12,-12s-5.4,-12 -12,-12zM54,64c-4.4,0 -8,-3.6 -8,-8s3.6,-8 8,-8s8,3.6 8,8s-3.6,8 -8,8z" />
+    <path
+        android:fillColor="#0F766E"
+        android:pathData="M51,55h6v2h-6zM53,51h2v10h-2z" />
+</vector>
