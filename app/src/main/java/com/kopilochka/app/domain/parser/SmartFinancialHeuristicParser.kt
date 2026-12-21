@@ -37,8 +37,12 @@ object SmartFinancialHeuristicParser {
         """(?iu)(?:\bfailed\b|\bdeclined\b|\brejected\b|\bcancell?ed\b|\bunsuccessful\b|\bexpired\b|\bpending\b|\bsubmitted\b|\bprocessing\b|awaiting confirmation|in progress|ошибк[аи]|отклонен[оа]?|отменен[оа]?|не удалось|в обработке|заявка создана|ожидает подтверждения|в ожидании)"""
     )
 
+    private val completedCashbackRegex = Regex(
+        """(?iu)(?:(?:cashback|reward\s+points?|кэшбэк|кешбэк)[\s\S]{0,160}?(?:redeemed\s+into|is\s+successfully\s+redeemed|credited|received|зачислен[а-яА-ЯёЁ]*|начислен[а-яА-ЯёЁ]*|получен[а-яА-ЯёЁ]*)|(?:redeemed\s+into|credited|received|зачислен[а-яА-ЯёЁ]*|начислен[а-яА-ЯёЁ]*|получен[а-яА-ЯёЁ]*)[\s\S]{0,80}?(?:cashback|кэшбэк|кешбэк))"""
+    )
+
     private val incomeKeywordRegex = Regex(
-        """(?iu)(?:deposit(?:ed)?|received|credited|top[\s-]?up|refund(?:ed)?|cash[\s-]?in|incoming|пополнен[а-яА-ЯёЁ]*|депозит[а-яА-ЯёЁ]*|зачислен[а-яА-ЯёЁ]*|получен[а-яА-ЯёЁ]*|поступ(?:ил[а-яА-ЯёЁ]*|лени[а-яА-ЯёЁ]*)|возврат[а-яА-ЯёЁ]*|входящ[а-яА-ЯёЁ]+|nhận được|nạp tiền|cộng|\+\s*\d)"""
+        """(?iu)(?:deposit(?:ed)?|received|credited|redeemed\s+into|cashback\s+(?:is\s+successfully\s+)?redeemed|top[\s-]?up|refund(?:ed)?|cash[\s-]?in|incoming|пополнен[а-яА-ЯёЁ]*|депозит[а-яА-ЯёЁ]*|зачислен[а-яА-ЯёЁ]*|начислен[а-яА-ЯёЁ]*|получен[а-яА-ЯёЁ]*|поступ(?:ил[а-яА-ЯёЁ]*|лени[а-яА-ЯёЁ]*)|возврат[а-яА-ЯёЁ]*|входящ[а-яА-ЯёЁ]+|nhận được|nạp tiền|cộng|\+\s*\d)"""
     )
     private val expenseKeywordRegex = Regex(
         """(?iu)(?:withdraw(?:al|n)?|paid|payment|spent|purchase(?:d)?|debited|charged|sent|checkout|vietqr|card payment|вывод[а-яА-ЯёЁ]*|выведен[а-яА-ЯёЁ]*|оплат[а-яА-ЯёЁ]*|оплатил[а-яА-ЯёЁ]*|списан[а-яА-ЯёЁ]*|сняти[ея]|покупк[а-яА-ЯёЁ]*|отправлен[а-яА-ЯёЁ]*|перевел[а-яА-ЯёЁ]*|расход[а-яА-ЯёЁ]*|thanh toán|rút tiền|trừ tiền|giao dịch thành công\s*-\s*)"""
@@ -81,7 +85,8 @@ object SmartFinancialHeuristicParser {
         if (securityNoiseRegex.containsMatchIn(combined)) {
             return ParseResult.Ignored("heuristic_security", "Умный фильтр: код/вход")
         }
-        if (promoNoiseRegex.containsMatchIn(combined)) {
+        val isCompletedCashback = completedCashbackRegex.containsMatchIn(combined)
+        if (!isCompletedCashback && promoNoiseRegex.containsMatchIn(combined)) {
             return ParseResult.Ignored("heuristic_promo", "Умный фильтр: промо/бонус")
         }
         if (nonFinalStatusRegex.containsMatchIn(combined)) {

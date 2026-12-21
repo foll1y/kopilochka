@@ -225,12 +225,67 @@ class KopilochkaRepository @Inject constructor(
         parserRuleDao.softDelete(id, System.currentTimeMillis())
     }
 
+    suspend fun ignoreRawNotification(
+        id: String,
+        deleteLinkedTransaction: Boolean = true,
+        ignoreRule: ParserRuleEntity? = null
+    ): Boolean {
+        return database.withTransaction {
+            val raw = rawNotificationDao.getById(id) ?: return@withTransaction false
+            val now = System.currentTimeMillis()
+            var deletedTx = false
+
+            if (deleteLinkedTransaction) {
+                if (raw.transactionId != null) {
+                    if (transactionDao.getById(raw.transactionId) != null) {
+                        deletedTx = true
+                    }
+                    transactionDao.softDelete(raw.transactionId, now)
+                }
+                val extraDeleted = transactionDao.softDeleteByRawNotificationId(raw.id, now)
+                if (extraDeleted > 0) deletedTx = true
+            }
+
+            rawNotificationDao.upsert(
+                raw.copy(
+                    status = RawNotificationStatus.IGNORED.name,
+                    transactionId = null,
+                    matchedRuleId = ignoreRule?.id ?: raw.matchedRuleId,
+                    suggestedType = null,
+                    suggestedAmount = null,
+                    suggestedCurrency = null,
+                    updatedAt = now
+                )
+            )
+
+            if (ignoreRule != null) {
+                parserRuleDao.upsert(ignoreRule)
+            }
+
+            deletedTx
+        }
+    }
+
     suspend fun markRawNotificationIgnored(id: String) {
-        rawNotificationDao.updateStatus(
+        ignoreRawNotification(
             id = id,
-            status = RawNotificationStatus.IGNORED.name,
-            transactionId = null,
-            updatedAt = System.currentTimeMillis()
+            deleteLinkedTransaction = false,
+            ignoreRule = null
+        )
+    }
+
+    suspend fun restoreRawNotificationToUnparsed(id: String) {
+        val raw = rawNotificationDao.getById(id) ?: return
+        rawNotificationDao.upsert(
+            raw.copy(
+                status = RawNotificationStatus.UNPARSED.name,
+                matchedRuleId = null,
+                transactionId = null,
+                suggestedType = null,
+                suggestedAmount = null,
+                suggestedCurrency = null,
+                updatedAt = System.currentTimeMillis()
+            )
         )
     }
 

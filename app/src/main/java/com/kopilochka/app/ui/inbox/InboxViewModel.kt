@@ -116,6 +116,39 @@ class InboxViewModel @Inject constructor(
         viewModelScope.launch { repository.markRawNotificationIgnored(id) }
     }
 
+    fun ignoreParsedNotification(raw: RawNotificationEntity, createIgnoreRule: Boolean) {
+        viewModelScope.launch {
+            val rule = if (createIgnoreRule) {
+                ParserRuleSynthesizer.synthesizeIgnoreRule(
+                    packageName = raw.packageName,
+                    appLabel = raw.appLabel,
+                    title = raw.title,
+                    text = raw.text
+                )
+            } else {
+                null
+            }
+            val deletedTx = repository.ignoreRawNotification(
+                id = raw.id,
+                deleteLinkedTransaction = true,
+                ignoreRule = rule
+            )
+            statusMessage.value = when {
+                deletedTx && rule != null -> "В игноре, операция удалена, добавлено правило игнора"
+                deletedTx -> "Уведомление в игноре, связанная операция удалена"
+                rule != null -> "Уведомление в игноре, добавлено правило игнора"
+                else -> "Уведомление отправлено в игнор"
+            }
+        }
+    }
+
+    fun restoreToUnparsed(id: String) {
+        viewModelScope.launch {
+            repository.restoreRawNotificationToUnparsed(id)
+            statusMessage.value = "Возвращено в «Новые» — можно нажать «Перепроверить»"
+        }
+    }
+
     fun deleteNotification(id: String) {
         viewModelScope.launch { repository.deleteRawNotification(id) }
     }

@@ -130,4 +130,23 @@ class SmartFinancialHeuristicParserTest {
         assertEquals(0, BigDecimal("64500").compareTo(res.amount))
         assertEquals("VND", res.currency)
     }
+
+    @Test
+    fun `parses completed cashback redemption as INCOME and still ignores cashback promos`() {
+        val completed = SmartFinancialHeuristicParser.analyze(
+            "[Bybit Card] Your USDT Auto Cashback is successfully redeemed!",
+            "Your 213 Reward Points have successfully redeemed into ~0.4260 USDT in USDT on 2026-12-21."
+        )
+        assertTrue("Expected Matched, got $completed", completed is ParseResult.Matched)
+        completed as ParseResult.Matched
+        assertEquals(TransactionType.INCOME, completed.type)
+        assertEquals(0, BigDecimal("0.4260").compareTo(completed.amount))
+        assertEquals("USDT", completed.currency)
+
+        val promo = SmartFinancialHeuristicParser.analyze(
+            "Bybit Card Promo",
+            "Earn up to 10% cashback and 500 USDT bonus!"
+        )
+        assertTrue("Expected Ignored for promo, got $promo", promo is ParseResult.Ignored)
+    }
 }

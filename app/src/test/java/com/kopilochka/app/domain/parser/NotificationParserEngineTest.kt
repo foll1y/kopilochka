@@ -165,4 +165,56 @@ class NotificationParserEngineTest {
         )
         assertTrue(result is ParseResult.Unparsed)
     }
+
+    @Test
+    fun `parses Bybit Card USDT Auto Cashback screenshot as INCOME in USDT not Reward Points`() {
+        val result = engine.parse(
+            packageName = DefaultIds.PKG_BYBIT,
+            title = "[Bybit Card] Your USDT Auto Cashback is successfully redeemed!",
+            text = "Your 213 Reward Points have successfully redeemed into ~0.4260 USDT in USDT on 2026-12-21. Click to check the details",
+            rules = rules
+        )
+        assertTrue("Expected Matched, got $result", result is ParseResult.Matched)
+        val matched = result as ParseResult.Matched
+        assertEquals("prule_bybit_cashback", matched.ruleId)
+        assertEquals(TransactionType.INCOME, matched.type)
+        assertEquals(0, BigDecimal("0.4260").compareTo(matched.amount))
+        assertEquals("USDT", matched.currency)
+    }
+
+    @Test
+    fun `Bybit Card regular payment still parses as EXPENSE`() {
+        val result = engine.parse(
+            packageName = DefaultIds.PKG_BYBIT,
+            title = "[Bybit Card] Payment successful",
+            text = "You paid 15.50 USD at Grab VN",
+            rules = rules
+        )
+        assertTrue("Expected Matched, got $result", result is ParseResult.Matched)
+        val matched = result as ParseResult.Matched
+        assertEquals(TransactionType.EXPENSE, matched.type)
+        assertEquals(0, BigDecimal("15.50").compareTo(matched.amount))
+        assertEquals("USD", matched.currency)
+    }
+
+    @Test
+    fun `rejects Reward and Points as pseudo-currencies`() {
+        val rewardResult = engine.parse(
+            DefaultIds.PKG_BYBIT,
+            "Bonus",
+            "You received 213 Reward today",
+            rules,
+            useHeuristicFallback = false
+        )
+        assertTrue("Expected Unparsed for Reward, got $rewardResult", rewardResult is ParseResult.Unparsed)
+
+        val pointsResult = engine.parse(
+            DefaultIds.PKG_BYBIT,
+            "Bonus",
+            "You received 213 Points today",
+            rules,
+            useHeuristicFallback = false
+        )
+        assertTrue("Expected Unparsed for Points, got $pointsResult", pointsResult is ParseResult.Unparsed)
+    }
 }

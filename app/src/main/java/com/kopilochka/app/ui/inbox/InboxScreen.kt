@@ -20,6 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,6 +30,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +52,7 @@ import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.domain.model.TransactionSource
 import com.kopilochka.app.domain.model.TransactionType
 import com.kopilochka.app.domain.parser.KnownPackages
+import com.kopilochka.app.domain.parser.ParserRuleSynthesizer
 import com.kopilochka.app.ui.components.DateFormatters
 import com.kopilochka.app.ui.components.TransactionEditorInitial
 import com.kopilochka.app.ui.components.TransactionEditorSheet
@@ -64,6 +68,7 @@ fun InboxScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var editorInitial by remember { mutableStateOf<TransactionEditorInitial?>(null) }
+    var pendingIgnoreParsed by remember { mutableStateOf<RawNotificationEntity?>(null) }
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let { msg ->
@@ -236,12 +241,99 @@ fun InboxScreen(
                                 val sample = listOf(raw.title, raw.text).filter { it.isNotBlank() }.joinToString("\n")
                                 onOpenParserRule(raw.packageName, sample)
                             },
-                            onIgnore = { viewModel.markIgnored(raw.id) }
+                            onIgnore = { viewModel.markIgnored(raw.id) },
+                            onIgnoreParsed = { pendingIgnoreParsed = raw },
+                            onRestoreUnparsed = { viewModel.restoreToUnparsed(raw.id) }
                         )
                     }
                 }
             }
         }
+    }
+
+    pendingIgnoreParsed?.let { raw ->
+        val previewRule = remember(raw.id) {
+            ParserRuleSynthesizer.synthesizeIgnoreRule(
+                packageName = raw.packageName,
+                appLabel = raw.appLabel,
+                title = raw.title,
+                text = raw.text
+            )
+        }
+        var alsoIgnoreSimilar by remember(raw.id) { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { pendingIgnoreParsed = null },
+            containerColor = c.surface,
+            titleContentColor = c.text,
+            textContentColor = c.muted,
+            title = {
+                Text(
+                    "Отправить в игнор?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.text
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (raw.transactionId != null) {
+                            "Уведомление переместится в «Игнор», а созданная по нему операция будет удалена."
+                        } else {
+                            "Уведомление переместится в «Игнор»."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted
+                    )
+                    if (previewRule != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { alsoIgnoreSimilar = !alsoIgnoreSimilar }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Checkbox(
+                                checked = alsoIgnoreSimilar,
+                                onCheckedChange = { alsoIgnoreSimilar = it }
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Игнорировать похожие пуши от ${raw.appLabel.ifBlank { raw.packageName }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.text
+                                )
+                                Text(
+                                    text = previewRule.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.ignoreParsedNotification(raw, alsoIgnoreSimilar)
+                        pendingIgnoreParsed = null
+                    }
+                ) {
+                    Text("В игнор", color = c.expense, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingIgnoreParsed = null }) {
+                    Text("Отмена", color = c.muted)
+                }
+            }
+        )
     }
 
     editorInitial?.let { initial ->
@@ -263,7 +355,9 @@ private fun FlatRawNotificationRow(
     onConfirmSuggestion: () -> Unit,
     onCreateTx: () -> Unit,
     onToRule: () -> Unit,
-    onIgnore: () -> Unit
+    onIgnore: () -> Unit,
+    onIgnoreParsed: () -> Unit,
+    onRestoreUnparsed: () -> Unit
 ) {
     val c = KopilochkaTheme.colors
     val hasSuggestion = raw.suggestedAmount != null && !raw.suggestedCurrency.isNullOrBlank()
@@ -417,6 +511,88 @@ private fun FlatRawNotificationRow(
                         .padding(horizontal = 6.dp)
                         .clickable(onClick = onIgnore)
                 )
+            }
+        } else if (raw.status == RawNotificationStatus.PARSED.name ||
+            raw.status == RawNotificationStatus.MANUALLY_HANDLED.name
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.divider, RoundedCornerShape(999.dp))
+                        .clickable(onClick = onIgnoreParsed)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        "В игнор",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = c.expense
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.divider, RoundedCornerShape(999.dp))
+                        .clickable(onClick = onToRule)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        "Правило",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = c.text
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.divider, RoundedCornerShape(999.dp))
+                        .clickable(onClick = onRestoreUnparsed)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        "Вернуть в новые",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = c.text
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.divider, RoundedCornerShape(999.dp))
+                        .clickable(onClick = onToRule)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        "Правило",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = c.text
+                    )
+                }
             }
         }
     }

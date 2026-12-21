@@ -122,6 +122,93 @@ object ParserRuleSynthesizer {
         }
     }
 
+    fun synthesizeIgnoreRule(
+        packageName: String,
+        appLabel: String,
+        title: String,
+        text: String,
+        now: Long = System.currentTimeMillis()
+    ): ParserRuleEntity? {
+        val combined = buildCombined(title, text)
+        if (combined.isBlank()) return null
+
+        val genericTitles = setOf(
+            appLabel.trim().lowercase(),
+            "уведомление пользовательского приложения",
+            "notification"
+        ).filter { it.isNotEmpty() }.toSet()
+
+        val candidates = buildList {
+            val cleanTitle = title.trim()
+            if (cleanTitle.isNotEmpty() && cleanTitle.lowercase() !in genericTitles) {
+                add(cleanTitle)
+            }
+            val firstLine = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+            if (!firstLine.isNullOrEmpty()) add(firstLine)
+            val cleanText = text.trim()
+            if (cleanText.isNotEmpty() && cleanText != firstLine) add(cleanText)
+        }
+
+        var phrase: String? = null
+        for (candidate in candidates) {
+            val extracted = extractIgnorePhrase(candidate, genericTitles)
+            if (extracted != null) {
+                phrase = extracted
+                break
+            }
+        }
+        val stablePhrase = phrase ?: return null
+        val words = stablePhrase.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.size < 2) return null
+
+        val pattern = "(?iu)" + words.joinToString("""\s+""") { Regex.escape(it) }
+        val compiled = runCatching { Regex(pattern) }.getOrNull() ?: return null
+        if (!compiled.containsMatchIn(combined)) return null
+
+        return ParserRuleEntity(
+            id = UuidGenerator.newId(now),
+            name = "${appLabel.ifBlank { packageName.substringAfterLast('.') }} — игнор (${stablePhrase.take(28)})",
+            packageName = packageName,
+            action = ParserRuleAction.IGNORE.name,
+            transactionType = "AUTO",
+            regexPattern = pattern,
+            priority = 4,
+            isEnabled = true,
+            isBuiltIn = false,
+            createdAt = now,
+            updatedAt = now
+        )
+    }
+
+    private fun extractIgnorePhrase(source: String, genericTitles: Set<String>): String? {
+        val letterRegex = Regex("""[A-Za-zА-Яа-яЁёÀ-ỹ]""")
+        val bracketPrefixRegex = Regex("""^\s*\[[^\]]{1,24}\]\s*""")
+        val stripped = source.replace(bracketPrefixRegex, "").trim()
+        val working = if (letterRegex.findAll(stripped).count() >= 10) stripped else source.trim()
+
+        // Split around numbers, dates, amounts, and currency symbols to keep only stable text
+        val splitNoiseRegex = Regex("""(?:[~≈$₫₽€£¥+-]*\d[\d\s\u00A0,./:-]*|\b(?:VND|VNĐ|USDT|USDC|USD|RUB|BTC|ETH|SOL|TON|BNB)\b)""", RegexOption.IGNORE_CASE)
+        val trimPunctuation = charArrayOf(' ', '\t', '.', ',', '!', '?', ':', ';', '-', '–', '—', '|', '(', ')', '[', ']', '"', '\'')
+
+        val best = splitNoiseRegex.split(working)
+            .map { span -> span.replace(Regex("""\s+"""), " ").trim(*trimPunctuation) }
+            .filter { span ->
+                val lower = span.lowercase()
+                val wordCount = span.split(Regex("""\s+""")).count { it.isNotBlank() }
+                val letterCount = letterRegex.findAll(span).count()
+                wordCount >= 2 && letterCount >= 10 && lower !in genericTitles
+            }
+            .maxByOrNull { it.length } ?: return null
+
+        return if (best.length <= 60) {
+            best
+        } else {
+            val cut = best.take(60)
+            val lastSpace = cut.lastIndexOf(' ')
+            if (lastSpace >= 20) cut.substring(0, lastSpace).trimEnd(*trimPunctuation) else cut.trimEnd(*trimPunctuation)
+        }
+    }
+
     private fun buildCombined(title: String, text: String): String {
         val cleanTitle = title.trim()
         val cleanText = text.trim()

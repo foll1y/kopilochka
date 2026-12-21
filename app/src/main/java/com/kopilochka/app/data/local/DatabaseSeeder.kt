@@ -59,12 +59,27 @@ class DatabaseSeeder @Inject constructor(
             database.categoryDao().insertIgnoreAll(defaultCategories(now))
             database.categoryRuleDao().insertIgnoreAll(defaultCategoryRules(now))
             database.parserRuleDao().insertIgnoreAll(defaultParserRules(now))
+            val existingBybitPay = database.parserRuleDao().getById("prule_bybit_pay")
+            if (existingBybitPay != null &&
+                existingBybitPay.isBuiltIn &&
+                existingBybitPay.deletedAt == null &&
+                existingBybitPay.regexPattern == LEGACY_BYBIT_PAY_REGEX
+            ) {
+                database.parserRuleDao().upsert(
+                    existingBybitPay.copy(regexPattern = CURRENT_BYBIT_PAY_REGEX, updatedAt = now)
+                )
+            }
             database.exchangeRateDao().insertIgnoreAll(defaultExchangeRates(now))
             seeded = true
         }
     }
 
     companion object {
+        private const val LEGACY_BYBIT_PAY_REGEX =
+            """(?i)(?:vietqr|qr|bybit pay|bybit card|payment|paid|оплат[аи]|покупк[аи])[\s\S]{0,60}?([\d,]+(?:\.\d+)?)\s*([A-Z]{2,10})\b"""
+        private const val CURRENT_BYBIT_PAY_REGEX =
+            """(?iu)\A(?![\s\S]*(?:cashback|reward\s+points?|redeem|refund|revers|declined|failed|кэшбэк|кешбэк|возврат|отклон))[\s\S]*?(?:vietqr|qr|bybit pay|bybit card|payment|paid|оплат[аи]|покупк[аи])[\s\S]{0,80}?([\d,]+(?:\.\d+)?)\s*([A-Z]{2,10})\b"""
+
         fun defaultAccounts(now: Long): List<AccountEntity> = listOf(
             AccountEntity(
                 id = DefaultIds.ACC_VIETINBANK,
@@ -292,12 +307,27 @@ class DatabaseSeeder @Inject constructor(
                 updatedAt = now
             ),
             ParserRuleEntity(
+                id = "prule_bybit_cashback",
+                name = "Bybit — кэшбэк",
+                packageName = DefaultIds.PKG_BYBIT,
+                action = "MATCH",
+                transactionType = "INCOME",
+                regexPattern = """(?iu)(?:cashback|reward\s+points?|кэшбэк|кешбэк)[\s\S]{0,160}?(?:redeemed\s+into|credited|received|зачислен[а-яА-ЯёЁ]*|начислен[а-яА-ЯёЁ]*|получен[а-яА-ЯёЁ]*)[\s\S]{0,20}?[~≈]?\s*([\d,]+(?:\.\d+)?)\s*([A-Z]{2,10})\b""",
+                amountGroup = 1,
+                currencyGroup = 2,
+                priority = 8,
+                isEnabled = true,
+                isBuiltIn = true,
+                createdAt = now,
+                updatedAt = now
+            ),
+            ParserRuleEntity(
                 id = "prule_bybit_pay",
                 name = "Bybit QR / Pay / Card",
                 packageName = DefaultIds.PKG_BYBIT,
                 action = "MATCH",
                 transactionType = "EXPENSE",
-                regexPattern = """(?i)(?:vietqr|qr|bybit pay|bybit card|payment|paid|оплат[аи]|покупк[аи])[\s\S]{0,60}?([\d,]+(?:\.\d+)?)\s*([A-Z]{2,10})\b""",
+                regexPattern = CURRENT_BYBIT_PAY_REGEX,
                 amountGroup = 1,
                 currencyGroup = 2,
                 priority = 10,

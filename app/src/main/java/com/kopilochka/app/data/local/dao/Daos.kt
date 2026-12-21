@@ -118,6 +118,9 @@ interface ParserRuleDao {
     @Query("SELECT * FROM parser_rules WHERE deletedAt IS NULL ORDER BY priority ASC, name ASC")
     suspend fun getActive(): List<ParserRuleEntity>
 
+    @Query("SELECT * FROM parser_rules WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): ParserRuleEntity?
+
     @Query("SELECT * FROM parser_rules")
     suspend fun getAllIncludingDeleted(): List<ParserRuleEntity>
 
@@ -216,6 +219,9 @@ interface TransactionDao {
 
     @Query("UPDATE transactions SET deletedAt = :deletedAt, updatedAt = :deletedAt WHERE id = :id")
     suspend fun softDelete(id: String, deletedAt: Long)
+
+    @Query("UPDATE transactions SET deletedAt = :deletedAt, updatedAt = :deletedAt WHERE rawNotificationId = :rawId AND deletedAt IS NULL")
+    suspend fun softDeleteByRawNotificationId(rawId: String, deletedAt: Long): Int
 
     @Query("DELETE FROM transactions")
     suspend fun deleteAll()

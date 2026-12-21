@@ -95,7 +95,18 @@ class NotificationParserEngine {
         "APP", "NEW", "NOW", "YOU", "YOUR", "INTO", "ONTO", "FEE", "AT", "IN",
         "ON", "TO", "OF", "IS", "BE", "OR", "BY", "AS", "AN", "IT", "NO", "OK",
         "MIN", "MAX", "TOP", "UP", "OUT", "ALL", "DAY", "PER", "SEC", "BUY",
-        "SELL", "P2P", "OTC", "KYC", "VIP", "API", "SMS", "OTP", "PIN", "URL"
+        "SELL", "P2P", "OTC", "KYC", "VIP", "API", "SMS", "OTP", "PIN", "URL",
+        "REWARD", "REWARDS", "POINT", "POINTS", "PTS", "BONUS", "BONUSES",
+        "CASHBACK", "VOUCHER", "VOUCHERS", "COUPON", "COUPONS", "MILE", "MILES",
+        "STAR", "STARS", "TICKET", "TICKETS", "SCORE", "LEVEL", "TIER", "PRIZE",
+        "PRIZES", "GIFT", "GIFTS", "XP", "BALL", "BALLS", "DAYS", "HOUR", "HOURS",
+        "HRS", "MINS", "SECS", "WEEK", "WEEKS", "MONTH", "MONTHS", "YEAR", "YEARS",
+        "TIME", "TIMES", "ITEM", "ITEMS", "ORDER", "ORDERS", "CARD", "CARDS",
+        "USER", "USERS", "STEP", "STEPS", "TASK", "TASKS", "PERCENT", "PCT",
+        "ACCOUNT", "WALLET", "COINS", "TOKENS", "SHARES", "TRIES", "CHANCE",
+        "CHANCES", "AUTO", "CLICK", "CHECK", "DETAILS", "SUCCESS", "REDEEMED",
+        "CREDITED", "DEPOSITED", "PAID", "SPENT", "TOTAL", "MORE", "LESS", "FREE",
+        "GET", "WIN", "EARN", "UPTO", "LEFT", "ONLY", "EACH", "EVERY", "PLUS", "OFF"
     )
 
     private val currencyCodeRegex = Regex("^[A-Z]{2,10}$")
@@ -134,39 +145,39 @@ class NotificationParserEngine {
 
         for (rule in matchRules) {
             val regex = compileSafely(rule.regexPattern) ?: continue
-            val match = regex.find(combined) ?: continue
+            for (match in regex.findAll(combined)) {
+                val rawCurrency = groupOrNull(match, rule.currencyGroup) ?: rule.fixedCurrency ?: continue
+                val currencyCandidate = SmartFinancialHeuristicParser.normalizeCurrency(rawCurrency) ?: continue
+                if (!isValidCurrency(currencyCandidate)) continue
 
-            val rawCurrency = groupOrNull(match, rule.currencyGroup) ?: rule.fixedCurrency ?: continue
-            val currencyCandidate = SmartFinancialHeuristicParser.normalizeCurrency(rawCurrency) ?: continue
-            if (!isValidCurrency(currencyCandidate)) continue
+                val amountRaw = groupOrNull(match, rule.amountGroup)
+                val amount = AmountParser.parse(amountRaw, currencyCandidate) ?: continue
+                if (amount.compareTo(BigDecimal.ZERO) <= 0) continue
 
-            val amountRaw = groupOrNull(match, rule.amountGroup)
-            val amount = AmountParser.parse(amountRaw, currencyCandidate) ?: continue
-            if (amount.compareTo(BigDecimal.ZERO) <= 0) continue
+                val signRaw = groupOrNull(match, rule.signGroup)?.trim()
+                val txType = resolveTransactionType(rule.transactionType, signRaw)
 
-            val signRaw = groupOrNull(match, rule.signGroup)?.trim()
-            val txType = resolveTransactionType(rule.transactionType, signRaw)
+                val balanceAfter = AmountParser.parse(groupOrNull(match, rule.balanceGroup), currencyCandidate)
+                val accountNumber = groupOrNull(match, rule.accountNumberGroup)?.trim()?.takeIf { it.isNotEmpty() }
+                val note = groupOrNull(match, rule.noteGroup)?.trim()?.takeIf { it.isNotEmpty() }
+                val parsedTs = parseTimestamp(
+                    dateRaw = groupOrNull(match, rule.dateGroup),
+                    dateFormat = rule.dateFormat,
+                    zoneId = zoneId
+                )
 
-            val balanceAfter = AmountParser.parse(groupOrNull(match, rule.balanceGroup), currencyCandidate)
-            val accountNumber = groupOrNull(match, rule.accountNumberGroup)?.trim()?.takeIf { it.isNotEmpty() }
-            val note = groupOrNull(match, rule.noteGroup)?.trim()?.takeIf { it.isNotEmpty() }
-            val parsedTs = parseTimestamp(
-                dateRaw = groupOrNull(match, rule.dateGroup),
-                dateFormat = rule.dateFormat,
-                zoneId = zoneId
-            )
-
-            return ParseResult.Matched(
-                ruleId = rule.id,
-                ruleName = rule.name,
-                type = txType,
-                amount = amount,
-                currency = currencyCandidate,
-                balanceAfter = balanceAfter,
-                accountNumber = accountNumber,
-                note = note,
-                parsedTimestamp = parsedTs
-            )
+                return ParseResult.Matched(
+                    ruleId = rule.id,
+                    ruleName = rule.name,
+                    type = txType,
+                    amount = amount,
+                    currency = currencyCandidate,
+                    balanceAfter = balanceAfter,
+                    accountNumber = accountNumber,
+                    note = note,
+                    parsedTimestamp = parsedTs
+                )
+            }
         }
 
         // Level 2 fallback: offline bidirectional heuristic parser

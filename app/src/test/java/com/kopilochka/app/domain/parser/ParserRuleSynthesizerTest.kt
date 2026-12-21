@@ -49,4 +49,41 @@ class ParserRuleSynthesizerTest {
         assertEquals("USDT", newCheck.currency)
         assertEquals(TransactionType.EXPENSE, newCheck.type)
     }
+
+    @Test
+    fun `synthesizes ignore rule that matches similar notifications without matching unrelated payments`() {
+        val ignoreRule = ParserRuleSynthesizer.synthesizeIgnoreRule(
+            packageName = com.kopilochka.app.data.local.DefaultIds.PKG_BYBIT,
+            appLabel = "Bybit",
+            title = "[Bybit Card] Your USDT Auto Cashback is successfully redeemed!",
+            text = "Your 213 Reward Points have successfully redeemed into ~0.4260 USDT in USDT on 2026-12-21."
+        )
+        assertNotNull(ignoreRule)
+        ignoreRule!!
+        assertEquals(com.kopilochka.app.domain.model.ParserRuleAction.IGNORE.name, ignoreRule.action)
+        assertEquals(4, ignoreRule.priority)
+
+        val engine = NotificationParserEngine()
+        val combinedRules = listOf(ignoreRule) + com.kopilochka.app.data.local.DatabaseSeeder.defaultParserRules(1_700_000_000_000L)
+
+        val variant = engine.parse(
+            packageName = com.kopilochka.app.data.local.DefaultIds.PKG_BYBIT,
+            title = "[Bybit Card] Your USDT Auto Cashback is successfully redeemed!",
+            text = "Your 500 Reward Points have successfully redeemed into ~1.00 USDT in USDT on 2026-12-22.",
+            rules = combinedRules
+        )
+        assertTrue("Expected Ignored for similar cashback variant, got $variant", variant is ParseResult.Ignored)
+
+        val unrelated = engine.parse(
+            packageName = com.kopilochka.app.data.local.DefaultIds.PKG_BYBIT,
+            title = "[Bybit Card] Payment successful",
+            text = "You paid 15.50 USD",
+            rules = combinedRules
+        )
+        assertTrue("Expected Matched for unrelated payment, got $unrelated", unrelated is ParseResult.Matched)
+        unrelated as ParseResult.Matched
+        assertEquals(TransactionType.EXPENSE, unrelated.type)
+        assertEquals(0, BigDecimal("15.50").compareTo(unrelated.amount))
+        assertEquals("USD", unrelated.currency)
+    }
 }
