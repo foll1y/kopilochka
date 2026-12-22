@@ -73,4 +73,38 @@ class CurrencyConverterTest {
         assertEquals(0, BigDecimal("10000").compareTo(current.rub))
         assertEquals(0, BigDecimal("2650000").compareTo(current.vnd))
     }
+
+    @Test
+    fun `formats negative USD with minus before dollar sign`() {
+        assertEquals("-$50", CurrencyConverter.formatAmount(BigDecimal("-50"), "USD"))
+        assertEquals("-$1 234.56", CurrencyConverter.formatAmount(BigDecimal("-1234.56"), "USD"))
+        assertEquals("$50", CurrencyConverter.formatAmount(BigDecimal("50"), "USD"))
+    }
+
+    @Test
+    fun `unknown offline crypto defaults to zero rate and reports hasMissingRate`() {
+        val snap = CurrencyConverter.snapshotFromMap("PEPE", emptyMap())
+        assertEquals(0, BigDecimal.ZERO.compareTo(snap.rateToUsdt))
+
+        val tx = TransactionEntity(
+            id = "tx-pepe",
+            type = "INCOME",
+            originalAmount = BigDecimal("100000"),
+            originalCurrency = "PEPE",
+            rateToUsdt = snap.rateToUsdt,
+            usdtToUsd = snap.usdtToUsd,
+            usdtToRub = snap.usdtToRub,
+            usdtToVnd = snap.usdtToVnd,
+            accountId = "acc_binance",
+            categoryId = "cat_deposit",
+            timestamp = 1_000L,
+            source = "NOTIFICATION",
+            createdAt = 1_000L,
+            updatedAt = 1_000L
+        )
+        val converted = CurrencyConverter.convertTransaction(tx, RateCalculationMode.AT_TRANSACTION_TIME, emptyMap())
+        assertEquals(0, BigDecimal.ZERO.compareTo(converted.usd))
+        assertTrue(CurrencyConverter.hasMissingRate(tx, RateCalculationMode.AT_TRANSACTION_TIME, emptyMap()))
+        assertTrue(CurrencyConverter.hasMissingRate(tx, RateCalculationMode.CURRENT, emptyMap()))
+    }
 }

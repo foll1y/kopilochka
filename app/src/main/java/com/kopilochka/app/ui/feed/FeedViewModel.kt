@@ -16,10 +16,14 @@ import com.kopilochka.app.domain.model.DisplayCurrency
 import com.kopilochka.app.domain.model.RateCalculationMode
 import com.kopilochka.app.domain.model.TransactionType
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -39,7 +43,8 @@ data class TransactionUiItem(
     val entity: TransactionEntity,
     val account: AccountEntity?,
     val category: CategoryEntity?,
-    val converted: ConvertedAmounts
+    val converted: ConvertedAmounts,
+    val missingRate: Boolean = false
 )
 
 data class TransferSuggestionUi(
@@ -75,6 +80,7 @@ data class FeedUiState(
     val transferSuggestions: List<TransferSuggestionUi> = emptyList()
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class FeedViewModel @Inject constructor(
     private val repository: KopilochkaRepository,
@@ -103,8 +109,15 @@ class FeedViewModel @Inject constructor(
         val prefs: UserPreferences
     )
 
+    private val monthTransactionsFlow = selectedMonth.flatMapLatest { month ->
+        val zone = ZoneId.systemDefault()
+        val startMs = month.atDay(1).minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val endMs = month.atEndOfMonth().plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
+        repository.observeTransactionsBetween(startMs, endMs)
+    }
+
     private val dataFlow = combine(
-        repository.observeTransactions(),
+        monthTransactionsFlow,
         repository.observeAccounts(),
         repository.observeCategories(),
         repository.observeRates(),
@@ -135,7 +148,8 @@ class FeedViewModel @Inject constructor(
                 entity = tx,
                 account = accountsById[tx.accountId],
                 category = categoriesById[tx.categoryId],
-                converted = CurrencyConverter.convertTransaction(tx, bundle.prefs.rateMode, bundle.rates)
+                converted = CurrencyConverter.convertTransaction(tx, bundle.prefs.rateMode, bundle.rates),
+                missingRate = CurrencyConverter.hasMissingRate(tx, bundle.prefs.rateMode, bundle.rates)
             )
         }
 
@@ -214,7 +228,7 @@ class FeedViewModel @Inject constructor(
             dayExpenseTotals = dayExpenses,
             transferSuggestions = suggestions
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = FeedUiState()

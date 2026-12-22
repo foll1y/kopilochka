@@ -27,11 +27,22 @@ data class MarketTetherRates(
     val vnd: BigDecimal?
 )
 
+interface ExchangeRateApi {
+    suspend fun fetchBybitP2pUsdtVnd(): BigDecimal?
+    suspend fun fetchHtxP2pUsdtRub(): BigDecimal?
+    suspend fun fetchCoinGeckoTether(): MarketTetherRates?
+    suspend fun fetchOpenErApiUsd(): MarketTetherRates?
+    suspend fun fetchBinanceSpotTickers(symbols: List<String>): Map<String, BigDecimal>
+    suspend fun fetchBybitSpotTickers(symbols: List<String>): Map<String, BigDecimal>
+    suspend fun fetchCoinGeckoSpotTickers(symbols: List<String>): Map<String, BigDecimal>
+    suspend fun fetchSingleCryptoUsdtPrice(symbol: String): BigDecimal?
+}
+
 @Singleton
 class ExchangeRateApiClient @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val json: Json
-) {
+) : ExchangeRateApi {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val userAgent = "Mozilla/5.0 (Linux; Android 15) Kopilochka/1.0"
 
@@ -62,7 +73,7 @@ class ExchangeRateApiClient @Inject constructor(
         val price: String? = null
     )
 
-    suspend fun fetchBybitP2pUsdtVnd(): BigDecimal? = withContext(Dispatchers.IO) {
+    override suspend fun fetchBybitP2pUsdtVnd(): BigDecimal? = withContext(Dispatchers.IO) {
         runCatching {
             val payload = json.encodeToString(BybitP2pRequest.serializer(), BybitP2pRequest())
             val request = Request.Builder()
@@ -83,7 +94,7 @@ class ExchangeRateApiClient @Inject constructor(
         }.getOrNull()
     }
 
-    suspend fun fetchHtxP2pUsdtRub(): BigDecimal? = withContext(Dispatchers.IO) {
+    override suspend fun fetchHtxP2pUsdtRub(): BigDecimal? = withContext(Dispatchers.IO) {
         runCatching {
             val url = "https://www.htx.com/-/x/otc/v1/data/trade-market" +
                 "?coinId=2&currency=11&tradeType=sell&currPage=1&payMethod=0" +
@@ -109,7 +120,7 @@ class ExchangeRateApiClient @Inject constructor(
         }.getOrNull()
     }
 
-    suspend fun fetchCoinGeckoTether(): MarketTetherRates? = withContext(Dispatchers.IO) {
+    override suspend fun fetchCoinGeckoTether(): MarketTetherRates? = withContext(Dispatchers.IO) {
         runCatching {
             val request = Request.Builder()
                 .url("https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies=usd,rub,vnd")
@@ -129,7 +140,7 @@ class ExchangeRateApiClient @Inject constructor(
         }.getOrNull()
     }
 
-    suspend fun fetchOpenErApiUsd(): MarketTetherRates? = withContext(Dispatchers.IO) {
+    override suspend fun fetchOpenErApiUsd(): MarketTetherRates? = withContext(Dispatchers.IO) {
         runCatching {
             val request = Request.Builder()
                 .url("https://open.er-api.com/v6/latest/USD")
@@ -149,7 +160,7 @@ class ExchangeRateApiClient @Inject constructor(
         }.getOrNull()
     }
 
-    suspend fun fetchBinanceSpotTickers(symbols: List<String>): Map<String, BigDecimal> = withContext(Dispatchers.IO) {
+    override suspend fun fetchBinanceSpotTickers(symbols: List<String>): Map<String, BigDecimal> = withContext(Dispatchers.IO) {
         if (symbols.isEmpty()) return@withContext emptyMap()
         val pairs = symbols.map { "${it.uppercase()}USDT" }
         val encoded = URLEncoder.encode(
@@ -190,7 +201,7 @@ class ExchangeRateApiClient @Inject constructor(
         emptyMap()
     }
 
-    suspend fun fetchBybitSpotTickers(symbols: List<String>): Map<String, BigDecimal> = withContext(Dispatchers.IO) {
+    override suspend fun fetchBybitSpotTickers(symbols: List<String>): Map<String, BigDecimal> = withContext(Dispatchers.IO) {
         if (symbols.isEmpty()) return@withContext emptyMap()
         val wantedPairs = symbols.map { "${it.uppercase()}USDT" }.toSet()
         runCatching {
@@ -220,7 +231,7 @@ class ExchangeRateApiClient @Inject constructor(
         }.getOrDefault(emptyMap())
     }
 
-    suspend fun fetchCoinGeckoSpotTickers(symbols: List<String>): Map<String, BigDecimal> = withContext(Dispatchers.IO) {
+    override suspend fun fetchCoinGeckoSpotTickers(symbols: List<String>): Map<String, BigDecimal> = withContext(Dispatchers.IO) {
         val idBySymbol = mapOf(
             "BTC" to "bitcoin",
             "ETH" to "ethereum",
@@ -255,7 +266,7 @@ class ExchangeRateApiClient @Inject constructor(
         }.getOrDefault(emptyMap())
     }
 
-    suspend fun fetchSingleCryptoUsdtPrice(symbol: String): BigDecimal? = withContext(Dispatchers.IO) {
+    override suspend fun fetchSingleCryptoUsdtPrice(symbol: String): BigDecimal? = withContext(Dispatchers.IO) {
         val pair = "${symbol.uppercase()}USDT"
         // 1. Binance Vision public mirror
         for (url in listOf(

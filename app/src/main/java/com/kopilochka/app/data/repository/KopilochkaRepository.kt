@@ -1,8 +1,13 @@
 package com.kopilochka.app.data.repository
 
-import androidx.room.withTransaction
 import com.kopilochka.app.data.local.DefaultIds
-import com.kopilochka.app.data.local.KopilochkaDatabase
+import com.kopilochka.app.data.local.TransactionRunner
+import com.kopilochka.app.data.local.dao.AccountDao
+import com.kopilochka.app.data.local.dao.CategoryDao
+import com.kopilochka.app.data.local.dao.CategoryRuleDao
+import com.kopilochka.app.data.local.dao.ParserRuleDao
+import com.kopilochka.app.data.local.dao.RawNotificationDao
+import com.kopilochka.app.data.local.dao.TransactionDao
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
 import com.kopilochka.app.data.local.entity.CategoryRuleEntity
@@ -18,16 +23,15 @@ import javax.inject.Singleton
 
 @Singleton
 class KopilochkaRepository @Inject constructor(
-    private val database: KopilochkaDatabase,
+    private val accountDao: AccountDao,
+    private val categoryDao: CategoryDao,
+    private val categoryRuleDao: CategoryRuleDao,
+    private val parserRuleDao: ParserRuleDao,
+    private val rawNotificationDao: RawNotificationDao,
+    private val transactionDao: TransactionDao,
+    private val transactionRunner: TransactionRunner,
     private val exchangeRateRepository: ExchangeRateRepository
 ) {
-    private val accountDao = database.accountDao()
-    private val categoryDao = database.categoryDao()
-    private val categoryRuleDao = database.categoryRuleDao()
-    private val parserRuleDao = database.parserRuleDao()
-    private val rawNotificationDao = database.rawNotificationDao()
-    private val transactionDao = database.transactionDao()
-
     fun observeAccounts() = accountDao.observeActive()
     fun observeCategories() = categoryDao.observeActive()
     fun observeCategoryRules() = categoryRuleDao.observeActive()
@@ -35,7 +39,14 @@ class KopilochkaRepository @Inject constructor(
     fun observeRawNotifications() = rawNotificationDao.observeRecent()
     fun observeUnparsedCount() = rawNotificationDao.observeUnparsedCount()
     fun observeTransactions() = transactionDao.observeActive()
+    fun observeTransactionsBetween(startMs: Long, endMs: Long) = transactionDao.observeBetween(startMs, endMs)
     fun observeRates() = exchangeRateRepository.ratesFlow
+
+    private fun balanceDelta(type: String, amount: BigDecimal): BigDecimal = when (type) {
+        TransactionType.EXPENSE.name -> amount.negate()
+        TransactionType.INCOME.name -> amount
+        else -> BigDecimal.ZERO
+    }
 
     suspend fun saveTransaction(
         existingId: String?,
@@ -92,20 +103,44 @@ class KopilochkaRepository @Inject constructor(
             updatedAt = now
         )
 
-        database.withTransaction {
-            // Adjust manual cash/balance accounts when adding/editing manually
+        transactionRunner.runInTransaction {
             if (existing == null) {
                 val account = accountDao.getById(accountId)
                 if (account != null && account.trackBalance &&
                     account.defaultCurrency.equals(upperCurrency, true) &&
                     rawNotificationId == null
                 ) {
-                    val delta = when (type) {
-                        TransactionType.EXPENSE -> amount.negate()
-                        TransactionType.INCOME -> amount
-                        TransactionType.TRANSFER -> BigDecimal.ZERO
+                    val delta = balanceDelta(type.name, amount)
+                    if (delta.compareTo(BigDecimal.ZERO) != 0) {
+                        accountDao.updateBalance(accountId, account.currentBalance.add(delta), now)
                     }
-                    accountDao.updateBalance(accountId, account.currentBalance.add(delta), now)
+                }
+            } else {
+                val oldAccount = accountDao.getById(existing.accountId)
+                val newAccount = if (existing.accountId == accountId) oldAccount else accountDao.getById(accountId)
+
+                val oldApplies = oldAccount != null &&
+                    oldAccount.trackBalance &&
+                    oldAccount.defaultCurrency.equals(existing.originalCurrency, true)
+                val newApplies = newAccount != null &&
+                    newAccount.trackBalance &&
+                    newAccount.defaultCurrency.equals(upperCurrency, true)
+
+                val oldDelta = if (oldApplies) balanceDelta(existing.type, existing.originalAmount) else BigDecimal.ZERO
+                val newDelta = if (newApplies) balanceDelta(type.name, amount) else BigDecimal.ZERO
+
+                if (existing.accountId == accountId) {
+                    val netChange = newDelta.subtract(oldDelta)
+                    if (netChange.compareTo(BigDecimal.ZERO) != 0 && oldAccount != null) {
+                        accountDao.updateBalance(accountId, oldAccount.currentBalance.add(netChange), now)
+                    }
+                } else {
+                    if (oldApplies && oldDelta.compareTo(BigDecimal.ZERO) != 0) {
+                        accountDao.updateBalance(oldAccount.id, oldAccount.currentBalance.subtract(oldDelta), now)
+                    }
+                    if (newApplies && newDelta.compareTo(BigDecimal.ZERO) != 0) {
+                        accountDao.updateBalance(newAccount.id, newAccount.currentBalance.add(newDelta), now)
+                    }
                 }
             }
 
@@ -162,13 +197,34 @@ class KopilochkaRepository @Inject constructor(
         return rebound
     }
 
+    private suspend fun softDeleteTransactionInternal(id: String, now: Long): Boolean {
+        val tx = transactionDao.getById(id) ?: return false
+        val account = accountDao.getById(tx.accountId)
+        if (account != null &&
+            account.trackBalance &&
+            account.defaultCurrency.equals(tx.originalCurrency, true)
+        ) {
+            val delta = balanceDelta(tx.type, tx.originalAmount)
+            if (delta.compareTo(BigDecimal.ZERO) != 0) {
+                accountDao.updateBalance(account.id, account.currentBalance.subtract(delta), now)
+            }
+        }
+        transactionDao.clearLinkedTransaction(id, now)
+        transactionDao.clearSuggestedLink(id, now)
+        transactionDao.softDelete(id, now)
+        return true
+    }
+
     suspend fun deleteTransaction(id: String) {
-        transactionDao.softDelete(id, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        transactionRunner.runInTransaction {
+            softDeleteTransactionInternal(id, now)
+        }
     }
 
     suspend fun confirmTransferLink(txIdA: String, txIdB: String) {
         val now = System.currentTimeMillis()
-        database.withTransaction {
+        transactionRunner.runInTransaction {
             transactionDao.markAsLinkedTransfer(txIdA, txIdB, DefaultIds.CAT_TRANSFER, now)
             transactionDao.markAsLinkedTransfer(txIdB, txIdA, DefaultIds.CAT_TRANSFER, now)
         }
@@ -176,7 +232,7 @@ class KopilochkaRepository @Inject constructor(
 
     suspend fun dismissTransferSuggestion(txIdA: String, txIdB: String?) {
         val now = System.currentTimeMillis()
-        database.withTransaction {
+        transactionRunner.runInTransaction {
             transactionDao.updateSuggestedLink(txIdA, null, now)
             if (txIdB != null) {
                 transactionDao.updateSuggestedLink(txIdB, null, now)
@@ -202,7 +258,7 @@ class KopilochkaRepository @Inject constructor(
 
     suspend fun deleteCategoryAndReassign(categoryId: String, replacementId: String = DefaultIds.CAT_UNCATEGORIZED) {
         val now = System.currentTimeMillis()
-        database.withTransaction {
+        transactionRunner.runInTransaction {
             transactionDao.reassignCategory(categoryId, replacementId, now)
             categoryRuleDao.reassignCategory(categoryId, replacementId, now)
             categoryDao.softDelete(categoryId, now)
@@ -230,17 +286,14 @@ class KopilochkaRepository @Inject constructor(
         deleteLinkedTransaction: Boolean = true,
         ignoreRule: ParserRuleEntity? = null
     ): Boolean {
-        return database.withTransaction {
-            val raw = rawNotificationDao.getById(id) ?: return@withTransaction false
+        return transactionRunner.runInTransaction {
+            val raw = rawNotificationDao.getById(id) ?: return@runInTransaction false
             val now = System.currentTimeMillis()
             var deletedTx = false
 
             if (deleteLinkedTransaction) {
-                if (raw.transactionId != null) {
-                    if (transactionDao.getById(raw.transactionId) != null) {
-                        deletedTx = true
-                    }
-                    transactionDao.softDelete(raw.transactionId, now)
+                if (raw.transactionId != null && softDeleteTransactionInternal(raw.transactionId, now)) {
+                    deletedTx = true
                 }
                 val extraDeleted = transactionDao.softDeleteByRawNotificationId(raw.id, now)
                 if (extraDeleted > 0) deletedTx = true

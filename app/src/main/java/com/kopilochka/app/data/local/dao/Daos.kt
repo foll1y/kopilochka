@@ -217,6 +217,15 @@ interface TransactionDao {
     @Query("UPDATE transactions SET type = 'TRANSFER', categoryId = :transferCategoryId, linkedTransactionId = :linkedId, suggestedLinkTransactionId = NULL, updatedAt = :updatedAt WHERE id = :id")
     suspend fun markAsLinkedTransfer(id: String, linkedId: String, transferCategoryId: String, updatedAt: Long)
 
+    @Query("SELECT MAX(timestamp) FROM transactions WHERE accountId = :accountId AND deletedAt IS NULL")
+    suspend fun getLatestTimestampForAccount(accountId: String): Long?
+
+    @Query("UPDATE transactions SET linkedTransactionId = NULL, updatedAt = :updatedAt WHERE linkedTransactionId = :deletedId AND deletedAt IS NULL")
+    suspend fun clearLinkedTransaction(deletedId: String, updatedAt: Long)
+
+    @Query("UPDATE transactions SET suggestedLinkTransactionId = NULL, updatedAt = :updatedAt WHERE suggestedLinkTransactionId = :deletedId AND deletedAt IS NULL")
+    suspend fun clearSuggestedLink(deletedId: String, updatedAt: Long)
+
     @Query("UPDATE transactions SET deletedAt = :deletedAt, updatedAt = :deletedAt WHERE id = :id")
     suspend fun softDelete(id: String, deletedAt: Long)
 

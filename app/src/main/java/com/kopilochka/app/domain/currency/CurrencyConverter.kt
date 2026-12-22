@@ -89,11 +89,27 @@ object CurrencyConverter {
         }
     }
 
+    fun hasMissingRate(
+        transaction: TransactionEntity,
+        mode: RateCalculationMode,
+        currentRates: Map<String, ExchangeRateEntity>
+    ): Boolean {
+        val upper = transaction.originalCurrency.uppercase()
+        if (upper in setOf("USDT", "USD", "RUB", "VND")) return false
+        return when (mode) {
+            RateCalculationMode.AT_TRANSACTION_TIME -> transaction.rateToUsdt <= BigDecimal.ZERO
+            RateCalculationMode.CURRENT -> {
+                val current = currentRates[upper]?.usdtPerUnit?.takeIf { it > BigDecimal.ZERO }
+                current == null && transaction.rateToUsdt <= BigDecimal.ZERO
+            }
+        }
+    }
+
     fun snapshotFromMap(
         currency: String,
         currentRates: Map<String, ExchangeRateEntity>,
         fallbackSnapshot: RateSnapshot = RateSnapshot(
-            rateToUsdt = BigDecimal.ONE,
+            rateToUsdt = BigDecimal.ZERO,
             usdtToUsd = BigDecimal.ONE,
             usdtToRub = BigDecimal("83.5"),
             usdtToVnd = BigDecimal("26300")
@@ -129,7 +145,10 @@ object CurrencyConverter {
         return when (upper) {
             "VND" -> "${formatGrouped(amount, 0)} ₫"
             "RUB" -> "${formatGrouped(amount, 2)} ₽"
-            "USD" -> "$${formatGrouped(amount, 2)}"
+            "USD" -> {
+                val sign = if (amount.signum() < 0) "-" else ""
+                "$sign$${formatGrouped(amount.abs(), 2)}"
+            }
             "USDT" -> "${formatCrypto(amount)} USDT"
             "USDC" -> "${formatCrypto(amount)} USDC"
             else -> "${formatCrypto(amount)} $upper"

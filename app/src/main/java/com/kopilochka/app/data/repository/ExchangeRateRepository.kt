@@ -2,14 +2,19 @@ package com.kopilochka.app.data.repository
 
 import com.kopilochka.app.data.local.dao.ExchangeRateDao
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
-import com.kopilochka.app.data.preferences.UserPreferencesRepository
-import com.kopilochka.app.data.remote.ExchangeRateApiClient
+import com.kopilochka.app.data.preferences.UserPreferencesSource
+import com.kopilochka.app.data.remote.ExchangeRateApi
+import com.kopilochka.app.data.remote.MarketTetherRates
 import com.kopilochka.app.domain.currency.CurrencyConverter
 import com.kopilochka.app.domain.currency.RateSnapshot
 import com.kopilochka.app.domain.model.FiatRateSource
 import com.kopilochka.app.domain.model.UsdtUsdMode
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.math.BigDecimal
 import java.math.RoundingMode
 import javax.inject.Inject
@@ -25,8 +30,8 @@ data class RateRefreshResult(
 @Singleton
 class ExchangeRateRepository @Inject constructor(
     private val exchangeRateDao: ExchangeRateDao,
-    private val apiClient: ExchangeRateApiClient,
-    private val prefsRepo: UserPreferencesRepository
+    private val apiClient: ExchangeRateApi,
+    private val prefsRepo: UserPreferencesSource
 ) {
     private val trackedSpotSymbols = listOf("BTC", "ETH", "SOL", "TON", "BNB", "USDC", "TRX", "XRP")
 
@@ -40,7 +45,7 @@ class ExchangeRateRepository @Inject constructor(
         return exchangeRateDao.getAll().associateBy { it.currencyCode.uppercase() }
     }
 
-    suspend fun refreshAllRates(): RateRefreshResult {
+    suspend fun refreshAllRates(): RateRefreshResult = coroutineScope {
         val prefs = prefsRepo.current()
         val now = System.currentTimeMillis()
         val toSave = mutableListOf<ExchangeRateEntity>()
@@ -49,110 +54,129 @@ class ExchangeRateRepository @Inject constructor(
         // Always anchor USDT = 1
         toSave += ExchangeRateEntity("USDT", BigDecimal.ONE, BigDecimal.ONE, "ANCHOR", now)
 
-        // Lazy fetch market fallbacks once if needed
-        val marketTether by lazy { arrayOfNulls<com.kopilochka.app.data.remote.MarketTetherRates>(1) }
-        suspend fun loadMarket(): com.kopilochka.app.data.remote.MarketTetherRates? {
-            if (marketTether[0] == null) {
-                marketTether[0] = apiClient.fetchCoinGeckoTether() ?: apiClient.fetchOpenErApiUsd()
+        // Thread-safe market fallback loader that caches failures too (at most 1 attempt per refresh)
+        val marketMutex = Mutex()
+        var marketLoaded = false
+        var cachedMarket: MarketTetherRates? = null
+        suspend fun loadMarket(): MarketTetherRates? = marketMutex.withLock {
+            if (!marketLoaded) {
+                cachedMarket = apiClient.fetchCoinGeckoTether() ?: apiClient.fetchOpenErApiUsd()
+                marketLoaded = true
             }
-            return marketTether[0]
+            cachedMarket
         }
 
-        // 1. USDT -> USD
-        val (usdUnitsPerUsdt, usdSource) = when (prefs.usdtUsdMode) {
-            UsdtUsdMode.FIXED_ONE -> BigDecimal.ONE to "FIXED_1:1"
-            UsdtUsdMode.MARKET -> {
-                val marketUsd = loadMarket()?.usd
-                if (marketUsd != null && marketUsd > BigDecimal.ZERO) {
-                    marketUsd to "COINGECKO"
-                } else {
-                    BigDecimal.ONE to "FALLBACK_1:1"
+        val usdDeferred = async {
+            when (prefs.usdtUsdMode) {
+                UsdtUsdMode.FIXED_ONE -> BigDecimal.ONE to "FIXED_1:1"
+                UsdtUsdMode.MARKET -> {
+                    val marketUsd = loadMarket()?.usd
+                    if (marketUsd != null && marketUsd > BigDecimal.ZERO) {
+                        marketUsd to "COINGECKO"
+                    } else {
+                        BigDecimal.ONE to "FALLBACK_1:1"
+                    }
                 }
             }
         }
+
+        val vndDeferred = async {
+            val localErrors = mutableListOf<String>()
+            val pair: Pair<BigDecimal, String>? = when (prefs.vndRateSource) {
+                FiatRateSource.MANUAL -> prefs.manualUsdtToVnd.takeIf { it > BigDecimal.ZERO }?.let { it to "MANUAL" }
+                FiatRateSource.P2P -> {
+                    val p2p = apiClient.fetchBybitP2pUsdtVnd()
+                    if (p2p != null) {
+                        applySpread(p2p, prefs.vndSpreadPercent) to "BYBIT_P2P"
+                    } else {
+                        localErrors += "Bybit P2P VND недоступен"
+                        loadMarket()?.vnd?.let { applySpread(it, prefs.vndSpreadPercent) to "MARKET_FALLBACK" }
+                    }
+                }
+                FiatRateSource.MARKET -> {
+                    val market = loadMarket()?.vnd
+                    if (market != null) {
+                        applySpread(market, prefs.vndSpreadPercent) to "MARKET"
+                    } else {
+                        localErrors += "Рыночный курс VND недоступен"
+                        null
+                    }
+                }
+            }
+            pair to localErrors
+        }
+
+        val rubDeferred = async {
+            val localErrors = mutableListOf<String>()
+            val pair: Pair<BigDecimal, String>? = when (prefs.rubRateSource) {
+                FiatRateSource.MANUAL -> prefs.manualUsdtToRub.takeIf { it > BigDecimal.ZERO }?.let { it to "MANUAL" }
+                FiatRateSource.P2P -> {
+                    val p2p = apiClient.fetchHtxP2pUsdtRub()
+                    if (p2p != null) {
+                        applySpread(p2p, prefs.rubSpreadPercent) to "HTX_P2P"
+                    } else {
+                        localErrors += "HTX P2P RUB недоступен"
+                        loadMarket()?.rub?.let { applySpread(it, prefs.rubSpreadPercent) to "MARKET_FALLBACK" }
+                    }
+                }
+                FiatRateSource.MARKET -> {
+                    val market = loadMarket()?.rub
+                    if (market != null) {
+                        applySpread(market, prefs.rubSpreadPercent) to "MARKET"
+                    } else {
+                        localErrors += "Рыночный курс RUB недоступен"
+                        null
+                    }
+                }
+            }
+            pair to localErrors
+        }
+
+        val spotsDeferred = async {
+            val collectedSpots = linkedMapOf<String, Pair<BigDecimal, String>>()
+            val binancePrices = apiClient.fetchBinanceSpotTickers(trackedSpotSymbols)
+            binancePrices.forEach { (symbol, price) ->
+                collectedSpots[symbol] = price to "BINANCE_SPOT"
+            }
+
+            val missingAfterBinance = trackedSpotSymbols.filter { it !in collectedSpots }
+            if (missingAfterBinance.isNotEmpty()) {
+                val bybitPrices = apiClient.fetchBybitSpotTickers(missingAfterBinance)
+                bybitPrices.forEach { (symbol, price) ->
+                    collectedSpots[symbol] = price to "BYBIT_SPOT"
+                }
+            }
+
+            val missingAfterBybit = trackedSpotSymbols.filter { it !in collectedSpots }
+            if (missingAfterBybit.isNotEmpty()) {
+                val cgPrices = apiClient.fetchCoinGeckoSpotTickers(missingAfterBybit)
+                cgPrices.forEach { (symbol, price) ->
+                    collectedSpots[symbol] = price to "COINGECKO"
+                }
+            }
+            collectedSpots
+        }
+
+        val (usdUnitsPerUsdt, usdSource) = usdDeferred.await()
         toSave += buildFiatEntity("USD", usdUnitsPerUsdt, usdSource, now)
 
-        // 2. USDT -> VND
+        val (vndPair, vndErrors) = vndDeferred.await()
+        errors += vndErrors
         var vndSourceUsed = "CACHED"
-        val vndPair: Pair<BigDecimal, String>? = when (prefs.vndRateSource) {
-            FiatRateSource.MANUAL -> prefs.manualUsdtToVnd.takeIf { it > BigDecimal.ZERO }?.let { it to "MANUAL" }
-            FiatRateSource.P2P -> {
-                val p2p = apiClient.fetchBybitP2pUsdtVnd()
-                if (p2p != null) {
-                    applySpread(p2p, prefs.vndSpreadPercent) to "BYBIT_P2P"
-                } else {
-                    errors += "Bybit P2P VND недоступен"
-                    val market = loadMarket()?.vnd
-                    market?.let { applySpread(it, prefs.vndSpreadPercent) to "MARKET_FALLBACK" }
-                }
-            }
-            FiatRateSource.MARKET -> {
-                val market = loadMarket()?.vnd
-                if (market != null) {
-                    applySpread(market, prefs.vndSpreadPercent) to "MARKET"
-                } else {
-                    errors += "Рыночный курс VND недоступен"
-                    null
-                }
-            }
-        }
         if (vndPair != null) {
             toSave += buildFiatEntity("VND", vndPair.first, vndPair.second, now)
             vndSourceUsed = vndPair.second
         }
 
-        // 3. USDT -> RUB
+        val (rubPair, rubErrors) = rubDeferred.await()
+        errors += rubErrors
         var rubSourceUsed = "CACHED"
-        val rubPair: Pair<BigDecimal, String>? = when (prefs.rubRateSource) {
-            FiatRateSource.MANUAL -> prefs.manualUsdtToRub.takeIf { it > BigDecimal.ZERO }?.let { it to "MANUAL" }
-            FiatRateSource.P2P -> {
-                val p2p = apiClient.fetchHtxP2pUsdtRub()
-                if (p2p != null) {
-                    applySpread(p2p, prefs.rubSpreadPercent) to "HTX_P2P"
-                } else {
-                    errors += "HTX P2P RUB недоступен"
-                    val market = loadMarket()?.rub
-                    market?.let { applySpread(it, prefs.rubSpreadPercent) to "MARKET_FALLBACK" }
-                }
-            }
-            FiatRateSource.MARKET -> {
-                val market = loadMarket()?.rub
-                if (market != null) {
-                    applySpread(market, prefs.rubSpreadPercent) to "MARKET"
-                } else {
-                    errors += "Рыночный курс RUB недоступен"
-                    null
-                }
-            }
-        }
         if (rubPair != null) {
             toSave += buildFiatEntity("RUB", rubPair.first, rubPair.second, now)
             rubSourceUsed = rubPair.second
         }
 
-        // 4. Crypto spot -> USDT waterfall (Binance Vision/Spot -> Bybit Spot -> CoinGecko)
-        val collectedSpots = linkedMapOf<String, Pair<BigDecimal, String>>()
-        val binancePrices = apiClient.fetchBinanceSpotTickers(trackedSpotSymbols)
-        binancePrices.forEach { (symbol, price) ->
-            collectedSpots[symbol] = price to "BINANCE_SPOT"
-        }
-
-        val missingAfterBinance = trackedSpotSymbols.filter { it !in collectedSpots }
-        if (missingAfterBinance.isNotEmpty()) {
-            val bybitPrices = apiClient.fetchBybitSpotTickers(missingAfterBinance)
-            bybitPrices.forEach { (symbol, price) ->
-                collectedSpots[symbol] = price to "BYBIT_SPOT"
-            }
-        }
-
-        val missingAfterBybit = trackedSpotSymbols.filter { it !in collectedSpots }
-        if (missingAfterBybit.isNotEmpty()) {
-            val cgPrices = apiClient.fetchCoinGeckoSpotTickers(missingAfterBybit)
-            cgPrices.forEach { (symbol, price) ->
-                collectedSpots[symbol] = price to "COINGECKO"
-            }
-        }
-
+        val collectedSpots = spotsDeferred.await()
         if (collectedSpots.isEmpty()) {
             errors += "Спот-тикеры недоступны"
         } else {
@@ -162,7 +186,7 @@ class ExchangeRateRepository @Inject constructor(
         }
 
         exchangeRateDao.upsertAll(toSave)
-        return RateRefreshResult(
+        RateRefreshResult(
             updatedCount = toSave.size,
             vndSourceUsed = vndSourceUsed,
             rubSourceUsed = rubSourceUsed,

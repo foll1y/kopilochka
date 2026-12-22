@@ -42,7 +42,7 @@ class KopilochkaApp : Application(), Configuration.Provider {
                 repository.autoBindInstalledPackages(installed)
             }
             val interval = prefsRepo.current().autoSyncIntervalMinutes
-            RatesSyncWorker.schedule(this@KopilochkaApp, interval)
+            RatesSyncWorker.schedule(this@KopilochkaApp, interval, replaceExisting = false)
         }
     }
 }

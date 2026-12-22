@@ -230,14 +230,11 @@ object SmartFinancialHeuristicParser {
         return out
     }
 
-    private fun buildCombined(title: String, text: String): String {
-        val cleanTitle = title.trim()
-        val cleanText = text.trim()
-        return when {
-            cleanTitle.isEmpty() -> cleanText
-            cleanText.isEmpty() -> cleanTitle
-            cleanText.startsWith(cleanTitle) -> cleanText
-            else -> "$cleanTitle\n$cleanText"
-        }
+    fun isSecuritySensitive(title: String, text: String): Boolean {
+        val combined = buildCombinedNotificationText(title, text)
+        return combined.isNotBlank() && securityNoiseRegex.containsMatchIn(combined)
     }
+
+    private fun buildCombined(title: String, text: String): String =
+        buildCombinedNotificationText(title, text)
 }

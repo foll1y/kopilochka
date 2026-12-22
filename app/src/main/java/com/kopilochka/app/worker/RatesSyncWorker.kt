@@ -36,7 +36,7 @@ class RatesSyncWorker @AssistedInject constructor(
     companion object {
         private const val UNIQUE_WORK_NAME = "kopilochka_rates_sync"
 
-        fun schedule(context: Context, intervalMinutes: Int = 60) {
+        fun schedule(context: Context, intervalMinutes: Int = 60, replaceExisting: Boolean = false) {
             val safeInterval = intervalMinutes.coerceAtLeast(15).toLong()
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -44,9 +44,14 @@ class RatesSyncWorker @AssistedInject constructor(
             val request = PeriodicWorkRequestBuilder<RatesSyncWorker>(safeInterval, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .build()
+            val policy = if (replaceExisting) {
+                ExistingPeriodicWorkPolicy.UPDATE
+            } else {
+                ExistingPeriodicWorkPolicy.KEEP
+            }
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 UNIQUE_WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
+                policy,
                 request
             )
         }

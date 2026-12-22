@@ -192,16 +192,8 @@ class NotificationParserEngine {
         return currencyCodeRegex.matches(code) && code !in currencyStopwords
     }
 
-    private fun buildCombinedText(title: String, text: String): String {
-        val cleanTitle = title.trim()
-        val cleanText = text.trim()
-        return when {
-            cleanTitle.isEmpty() -> cleanText
-            cleanText.isEmpty() -> cleanTitle
-            cleanText.startsWith(cleanTitle) -> cleanText
-            else -> "$cleanTitle\n$cleanText"
-        }
-    }
+    private fun buildCombinedText(title: String, text: String): String =
+        buildCombinedNotificationText(title, text)
 
     private fun resolveTransactionType(ruleType: String, sign: String?): TransactionType {
         return when (ruleType) {
@@ -231,6 +223,27 @@ class NotificationParserEngine {
     }
 
     private fun compileSafely(pattern: String): Regex? {
-        return runCatching { Regex(pattern) }.getOrNull()
+        regexCache[pattern]?.let { return it }
+        val compiled = runCatching { Regex(pattern) }.getOrNull() ?: return null
+        if (regexCache.size > 256) {
+            regexCache.clear()
+        }
+        regexCache[pattern] = compiled
+        return compiled
+    }
+
+    companion object {
+        private val regexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+    }
+}
+
+internal fun buildCombinedNotificationText(title: String, text: String): String {
+    val cleanTitle = title.trim()
+    val cleanText = text.trim()
+    return when {
+        cleanTitle.isEmpty() -> cleanText
+        cleanText.isEmpty() -> cleanTitle
+        cleanText.startsWith(cleanTitle) -> cleanText
+        else -> "$cleanTitle\n$cleanText"
     }
 }

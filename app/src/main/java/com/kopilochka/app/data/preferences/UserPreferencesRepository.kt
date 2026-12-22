@@ -1,8 +1,11 @@
+@file:UseSerializers(BigDecimalSerializer::class)
+
 package com.kopilochka.app.data.preferences
 
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -11,15 +14,17 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.kopilochka.app.domain.model.AccentPreset
 import com.kopilochka.app.domain.model.AppThemeMode
+import com.kopilochka.app.domain.model.BigDecimalSerializer
 import com.kopilochka.app.domain.model.DisplayCurrency
 import com.kopilochka.app.domain.model.FiatRateSource
 import com.kopilochka.app.domain.model.RateCalculationMode
 import com.kopilochka.app.domain.model.UsdtUsdMode
-import androidx.datastore.preferences.core.booleanPreferencesKey
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.UseSerializers
 import java.math.BigDecimal
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -28,6 +33,7 @@ private val Context.userPreferencesDataStore: DataStore<Preferences> by preferen
     name = "kopilochka_prefs"
 )
 
+@Serializable
 data class UserPreferences(
     val displayCurrency: DisplayCurrency = DisplayCurrency.VND,
     val rateMode: RateCalculationMode = RateCalculationMode.AT_TRANSACTION_TIME,
@@ -45,10 +51,14 @@ data class UserPreferences(
     val useDynamicColor: Boolean = false
 )
 
+interface UserPreferencesSource {
+    suspend fun current(): UserPreferences
+}
+
 @Singleton
 class UserPreferencesRepository @Inject constructor(
     @ApplicationContext private val context: Context
-) {
+) : UserPreferencesSource {
     private object Keys {
         val DISPLAY_CURRENCY = stringPreferencesKey("display_currency")
         val RATE_MODE = stringPreferencesKey("rate_mode")
@@ -103,7 +113,26 @@ class UserPreferencesRepository @Inject constructor(
         )
     }
 
-    suspend fun current(): UserPreferences = preferences.first()
+    override suspend fun current(): UserPreferences = preferences.first()
+
+    suspend fun restorePreferences(prefs: UserPreferences) {
+        context.userPreferencesDataStore.edit {
+            it[Keys.DISPLAY_CURRENCY] = prefs.displayCurrency.name
+            it[Keys.RATE_MODE] = prefs.rateMode.name
+            it[Keys.VND_RATE_SOURCE] = prefs.vndRateSource.name
+            it[Keys.RUB_RATE_SOURCE] = prefs.rubRateSource.name
+            it[Keys.USDT_USD_MODE] = prefs.usdtUsdMode.name
+            it[Keys.VND_SPREAD_PERCENT] = prefs.vndSpreadPercent
+            it[Keys.RUB_SPREAD_PERCENT] = prefs.rubSpreadPercent
+            it[Keys.MANUAL_USDT_TO_VND] = prefs.manualUsdtToVnd.toPlainString()
+            it[Keys.MANUAL_USDT_TO_RUB] = prefs.manualUsdtToRub.toPlainString()
+            it[Keys.AUTO_SYNC_INTERVAL] = prefs.autoSyncIntervalMinutes.coerceAtLeast(15)
+            it[Keys.EXTRA_TRACKED_PACKAGES] = prefs.extraTrackedPackages
+            it[Keys.THEME_MODE] = prefs.themeMode.name
+            it[Keys.ACCENT_PRESET] = prefs.accentPreset.name
+            it[Keys.USE_DYNAMIC_COLOR] = prefs.useDynamicColor
+        }
+    }
 
     suspend fun setDisplayCurrency(currency: DisplayCurrency) {
         context.userPreferencesDataStore.edit { it[Keys.DISPLAY_CURRENCY] = currency.name }

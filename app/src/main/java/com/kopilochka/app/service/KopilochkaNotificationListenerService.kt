@@ -74,14 +74,16 @@ class KopilochkaNotificationListenerService : NotificationListenerService() {
         val appLabel = resolveAppLabel(pkg)
 
         if (textLines.isNotEmpty()) {
-            // InboxStyle grouped push: process each line independently so none get swallowed
+            // InboxStyle grouped push: process each line independently with a 24h dedup window
+            // so Android re-emitting older lines in the group doesn't duplicate transactions
             textLines.forEachIndexed { idx, line ->
                 notificationProcessor.process(
                     packageName = pkg,
                     appLabel = appLabel,
                     title = title,
                     text = line,
-                    postTime = statusBar.postTime + idx
+                    postTime = statusBar.postTime + idx,
+                    dedupWindowMs = NotificationProcessor.INBOX_STYLE_DEDUP_WINDOW_MS
                 )
             }
             return

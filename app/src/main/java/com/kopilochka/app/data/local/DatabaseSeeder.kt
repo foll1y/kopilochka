@@ -44,13 +44,13 @@ object DefaultIds {
 @Singleton
 class DatabaseSeeder @Inject constructor(
     private val database: KopilochkaDatabase
-) {
+) : SeedEnsure {
     private val mutex = Mutex()
 
     @Volatile
     private var seeded = false
 
-    suspend fun ensureSeeded(force: Boolean = false) {
+    override suspend fun ensureSeeded(force: Boolean) {
         if (seeded && !force) return
         mutex.withLock {
             if (seeded && !force) return

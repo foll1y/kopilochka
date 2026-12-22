@@ -360,7 +360,7 @@ class SettingsViewModel @Inject constructor(
     fun setSyncInterval(minutes: Int) {
         viewModelScope.launch {
             prefsRepo.setAutoSyncIntervalMinutes(minutes)
-            RatesSyncWorker.schedule(context, minutes)
+            RatesSyncWorker.schedule(context, minutes, replaceExisting = true)
         }
     }
 

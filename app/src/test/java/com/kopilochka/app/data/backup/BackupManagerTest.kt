@@ -101,4 +101,39 @@ class BackupManagerTest {
         assertTrue(csv.contains("\"line1, line2\""))
         assertTrue(csv.contains("148000"))
     }
+
+    @Test
+    fun `BackupPayload v2 preserves UserPreferences round-trip`() {
+        val prefs = com.kopilochka.app.data.preferences.UserPreferences(
+            displayCurrency = com.kopilochka.app.domain.model.DisplayCurrency.USD,
+            vndSpreadPercent = 1.25,
+            manualUsdtToVnd = BigDecimal("26450"),
+            accentPreset = com.kopilochka.app.domain.model.AccentPreset.SKY,
+            extraTrackedPackages = setOf("com.custom.bank")
+        )
+        val payload = BackupPayload(
+            schemaVersion = 2,
+            appVersion = "1.2.0",
+            preferences = prefs
+        )
+        val encoded = json.encodeToString(BackupPayload.serializer(), payload)
+        val decoded = json.decodeFromString(BackupPayload.serializer(), encoded)
+        assertEquals(2, decoded.schemaVersion)
+        assertNotNull(decoded.preferences)
+        assertEquals(com.kopilochka.app.domain.model.DisplayCurrency.USD, decoded.preferences!!.displayCurrency)
+        assertEquals(0, BigDecimal("26450").compareTo(decoded.preferences!!.manualUsdtToVnd))
+        assertEquals(setOf("com.custom.bank"), decoded.preferences!!.extraTrackedPackages)
+    }
+
+    @Test
+    fun `CsvExporter neutralizes Excel formula injection in text fields`() {
+        val accounts = DatabaseSeeder.defaultAccounts(1_000L).associateBy { it.id }
+        val categories = DatabaseSeeder.defaultCategories(1_000L).associateBy { it.id }
+        val tx = sampleTx("uuid-inj", "100", updatedAt = 1_000L, note = "=CMD|'/C calc'!A0").copy(
+            merchant = "+SUM(A1:A2)"
+        )
+        val csv = CsvExporter.buildCsv(listOf(tx), accounts, categories)
+        assertTrue(csv.contains("'=CMD|'/C calc'!A0"))
+        assertTrue(csv.contains("'+SUM(A1:A2)"))
+    }
 }

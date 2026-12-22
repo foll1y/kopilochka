@@ -2,7 +2,11 @@ package com.kopilochka.app.di
 
 import android.content.Context
 import androidx.room.Room
+import com.kopilochka.app.data.local.DatabaseSeeder
 import com.kopilochka.app.data.local.KopilochkaDatabase
+import com.kopilochka.app.data.local.RoomTransactionRunner
+import com.kopilochka.app.data.local.SeedEnsure
+import com.kopilochka.app.data.local.TransactionRunner
 import com.kopilochka.app.data.local.dao.AccountDao
 import com.kopilochka.app.data.local.dao.CategoryDao
 import com.kopilochka.app.data.local.dao.CategoryRuleDao
@@ -10,6 +14,10 @@ import com.kopilochka.app.data.local.dao.ExchangeRateDao
 import com.kopilochka.app.data.local.dao.ParserRuleDao
 import com.kopilochka.app.data.local.dao.RawNotificationDao
 import com.kopilochka.app.data.local.dao.TransactionDao
+import com.kopilochka.app.data.preferences.UserPreferencesRepository
+import com.kopilochka.app.data.preferences.UserPreferencesSource
+import com.kopilochka.app.data.remote.ExchangeRateApi
+import com.kopilochka.app.data.remote.ExchangeRateApiClient
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -35,6 +43,23 @@ object AppModule {
             .addMigrations(KopilochkaDatabase.MIGRATION_1_2)
             .build()
     }
+
+    @Provides
+    @Singleton
+    fun provideTransactionRunner(db: KopilochkaDatabase): TransactionRunner =
+        RoomTransactionRunner(db)
+
+    @Provides
+    @Singleton
+    fun provideSeedEnsure(seeder: DatabaseSeeder): SeedEnsure = seeder
+
+    @Provides
+    @Singleton
+    fun provideExchangeRateApi(client: ExchangeRateApiClient): ExchangeRateApi = client
+
+    @Provides
+    @Singleton
+    fun provideUserPreferencesSource(repo: UserPreferencesRepository): UserPreferencesSource = repo
 
     @Provides fun provideAccountDao(db: KopilochkaDatabase): AccountDao = db.accountDao()
     @Provides fun provideCategoryDao(db: KopilochkaDatabase): CategoryDao = db.categoryDao()

@@ -11,6 +11,8 @@ import com.kopilochka.app.data.local.entity.ExchangeRateEntity
 import com.kopilochka.app.data.local.entity.ParserRuleEntity
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
 import com.kopilochka.app.data.local.entity.TransactionEntity
+import com.kopilochka.app.data.preferences.UserPreferences
+import com.kopilochka.app.data.preferences.UserPreferencesRepository
 import com.kopilochka.app.domain.currency.CurrencyConverter
 import com.kopilochka.app.domain.currency.RateSnapshot
 import kotlinx.coroutines.Dispatchers
@@ -34,16 +36,17 @@ enum class ImportMode {
 
 @Serializable
 data class BackupPayload(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAt: Long = System.currentTimeMillis(),
-    val appVersion: String = "1.0.0",
+    val appVersion: String = "1.2.0",
     val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
     val categoryRules: List<CategoryRuleEntity> = emptyList(),
     val parserRules: List<ParserRuleEntity> = emptyList(),
     val transactions: List<TransactionEntity> = emptyList(),
     val rawNotifications: List<RawNotificationEntity> = emptyList(),
-    val exchangeRates: List<ExchangeRateEntity> = emptyList()
+    val exchangeRates: List<ExchangeRateEntity> = emptyList(),
+    val preferences: UserPreferences? = null
 )
 
 data class ImportSummary(
@@ -83,12 +86,13 @@ object BackupMerger {
 
 object CsvExporter {
     private val dateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+    private val formulaPrefixes = charArrayOf('=', '+', '-', '@', '\t', '\r')
 
     fun buildCsv(
         transactions: List<TransactionEntity>,
         accounts: Map<String, AccountEntity>,
         categories: Map<String, CategoryEntity>,
-        zoneId: ZoneId = ZoneId.of("Asia/Ho_Chi_Minh")
+        zoneId: ZoneId = ZoneId.systemDefault()
     ): String {
         val sb = StringBuilder()
         // UTF-8 BOM for clean Excel/Sheets Cyrillic display
@@ -98,8 +102,8 @@ object CsvExporter {
         val sorted = transactions.filter { it.deletedAt == null }.sortedByDescending { it.timestamp }
         for (tx in sorted) {
             val dateStr = Instant.ofEpochMilli(tx.timestamp).atZone(zoneId).format(dateFormatter)
-            val accountName = accounts[tx.accountId]?.name ?: tx.accountId
-            val categoryName = categories[tx.categoryId]?.name ?: tx.categoryId
+            val accountName = sanitizeFormula(accounts[tx.accountId]?.name ?: tx.accountId)
+            val categoryName = sanitizeFormula(categories[tx.categoryId]?.name ?: tx.categoryId)
             val converted = CurrencyConverter.convert(
                 amount = tx.originalAmount,
                 currency = tx.originalCurrency,
@@ -120,14 +124,22 @@ object CsvExporter {
                 converted.usd.setScale(2, RoundingMode.HALF_UP).toPlainString(),
                 converted.rub.setScale(2, RoundingMode.HALF_UP).toPlainString(),
                 converted.vnd.setScale(0, RoundingMode.HALF_UP).toPlainString(),
-                tx.merchant.orEmpty(),
-                tx.note.orEmpty(),
+                sanitizeFormula(tx.merchant.orEmpty()),
+                sanitizeFormula(tx.note.orEmpty()),
                 tx.source
             )
             sb.append(row.joinToString(",") { escape(it) })
             sb.append("\r\n")
         }
         return sb.toString()
+    }
+
+    fun sanitizeFormula(value: String): String {
+        return if (value.isNotEmpty() && value[0] in formulaPrefixes) {
+            "'$value"
+        } else {
+            value
+        }
     }
 
     fun escape(value: String): String {
@@ -144,12 +156,13 @@ object CsvExporter {
 class BackupManager @Inject constructor(
     private val database: KopilochkaDatabase,
     private val databaseSeeder: DatabaseSeeder,
+    private val prefsRepo: UserPreferencesRepository,
     private val json: Json
 ) {
     suspend fun buildPayload(): BackupPayload = withContext(Dispatchers.IO) {
         databaseSeeder.ensureSeeded()
         BackupPayload(
-            schemaVersion = 1,
+            schemaVersion = 2,
             exportedAt = System.currentTimeMillis(),
             appVersion = BuildConfig.VERSION_NAME,
             accounts = database.accountDao().getAllIncludingDeleted(),
@@ -158,7 +171,8 @@ class BackupManager @Inject constructor(
             parserRules = database.parserRuleDao().getAllIncludingDeleted(),
             transactions = database.transactionDao().getAllIncludingDeleted(),
             rawNotifications = database.rawNotificationDao().getAllIncludingDeleted(),
-            exchangeRates = database.exchangeRateDao().getAll()
+            exchangeRates = database.exchangeRateDao().getAll(),
+            preferences = prefsRepo.current()
         )
     }
 
@@ -182,7 +196,7 @@ class BackupManager @Inject constructor(
     suspend fun importJsonString(content: String, mode: ImportMode): ImportSummary =
         withContext(Dispatchers.IO) {
             val payload = json.decodeFromString(BackupPayload.serializer(), content)
-            database.withTransaction {
+            val summary = database.withTransaction {
                 when (mode) {
                     ImportMode.REPLACE_ALL -> {
                         database.transactionDao().deleteAll()
@@ -274,6 +288,11 @@ class BackupManager @Inject constructor(
                     }
                 }
             }
+            if (mode == ImportMode.REPLACE_ALL) {
+                databaseSeeder.ensureSeeded(force = true)
+                payload.preferences?.let { prefsRepo.restorePreferences(it) }
+            }
+            summary
         }
 
     suspend fun exportCsv(outputStream: OutputStream) = withContext(Dispatchers.IO) {

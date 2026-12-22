@@ -17,10 +17,16 @@ import com.kopilochka.app.ui.components.DonutSlice
 import com.kopilochka.app.ui.components.StackedBarBucket
 import com.kopilochka.app.ui.components.StackedBarSegment
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -89,6 +95,7 @@ data class AnalyticsUiState(
     val drillDownTransactions: List<DrillDownTransactionUi> = emptyList()
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class AnalyticsViewModel @Inject constructor(
     private val repository: KopilochkaRepository,
@@ -118,8 +125,18 @@ class AnalyticsViewModel @Inject constructor(
     private val controls = MutableStateFlow(ControlsState())
     private val ruLocale = Locale("ru", "RU")
 
+    private val rangeTransactionsFlow = controls
+        .map { it.selectedMonth }
+        .distinctUntilChanged()
+        .flatMapLatest { month ->
+            val zone = ZoneId.systemDefault()
+            val startMs = month.minusMonths(1).atDay(1).minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val endMs = month.atEndOfMonth().plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
+            repository.observeTransactionsBetween(startMs, endMs)
+        }
+
     private val bundleFlow = combine(
-        repository.observeTransactions(),
+        rangeTransactionsFlow,
         repository.observeAccounts(),
         repository.observeCategories(),
         repository.observeRates(),
@@ -334,7 +351,7 @@ class AnalyticsViewModel @Inject constructor(
             drillDownTotal = drillRow?.amount ?: BigDecimal.ZERO,
             drillDownTransactions = drillTxs
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = AnalyticsUiState()

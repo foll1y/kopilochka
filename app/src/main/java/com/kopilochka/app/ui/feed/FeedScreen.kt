@@ -644,9 +644,13 @@ private fun FlatTransactionRow(
                 maxLines = 1
             )
             Text(
-                text = "≈ ${CurrencyConverter.formatDisplayCurrency(item.converted.get(convTarget), convTarget)}",
+                text = if (item.missingRate) {
+                    "нет курса"
+                } else {
+                    "≈ ${CurrencyConverter.formatDisplayCurrency(item.converted.get(convTarget), convTarget)}"
+                },
                 style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
-                color = c.muted,
+                color = if (item.missingRate) c.warnText else c.muted,
                 maxLines = 1
             )
         }

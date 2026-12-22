@@ -16,8 +16,13 @@ object ParserRuleSynthesizer {
     private val anchorStopwords = setOf(
         "the", "and", "for", "you", "your", "has", "been", "was", "with", "from", "via",
         "into", "onto", "that", "this", "have", "are", "not", "but", "will", "can",
+        "account", "order", "card", "wallet", "balance", "amount", "total", "status",
+        "update", "alert", "notice", "message", "notification", "success", "successful",
+        "completed", "confirmed", "bybit", "binance", "lbank", "vietinbank",
         "ваш", "ваша", "вашу", "вашем", "было", "была", "для", "или", "при", "под", "что",
         "на", "по", "от", "до", "за", "из", "успешно", "пожалуйста", "нажмите",
+        "счёт", "счет", "карта", "карты", "заказ", "баланс", "сумма", "статус",
+        "операция", "уведомление",
         "của", "bạn", "đã", "cho", "với", "từ"
     )
 
@@ -33,7 +38,7 @@ object ParserRuleSynthesizer {
         currency: String,
         now: Long = System.currentTimeMillis()
     ): ParserRuleEntity? {
-        val combined = buildCombined(title, text)
+        val combined = buildCombinedNotificationText(title, text)
         if (combined.isBlank() || amount <= BigDecimal.ZERO) return null
 
         val targetCurrency = currency.uppercase()
@@ -48,17 +53,13 @@ object ParserRuleSynthesizer {
         val rawSegment = combined.substring(matchedToken.startIndex, matchedToken.endIndex)
         val isPrefixCurrency = rawSegment.trimStart().firstOrNull()?.let { it == '$' || it == '₫' || it == '₽' } == true
 
-        val anchorBefore = wordRegex.findAll(beforeSlice)
-            .map { it.value }
-            .filter { it.lowercase() !in anchorStopwords }
-            .lastOrNull()
+        val anchorBeforeWords = extractAnchorWords(beforeSlice, fromEnd = true)
+        val anchorAfterWords = extractAnchorWords(afterSlice, fromEnd = false)
 
-        val anchorAfter = wordRegex.findAll(afterSlice)
-            .map { it.value }
-            .filter { it.lowercase() !in anchorStopwords }
-            .firstOrNull()
+        if (anchorBeforeWords.isEmpty() && anchorAfterWords.isEmpty()) return null
 
-        if (anchorBefore == null && anchorAfter == null) return null
+        val anchorLabel = (if (anchorBeforeWords.isNotEmpty()) anchorBeforeWords else anchorAfterWords)
+            .joinToString(" ")
 
         val amountCapture = """([\d\s\u00A0,.]+)"""
         val curCapture = """(VND|VNĐ|₫|dong|US\$|RUB|₽|руб\.?|[A-Z]{2,10}|\$)(?![A-Za-zА-Яа-яЁё])"""
@@ -73,20 +74,20 @@ object ParserRuleSynthesizer {
 
         val regexPattern = buildString {
             append("(?iu)")
-            if (anchorBefore != null) {
-                append(Regex.escape(anchorBefore))
+            if (anchorBeforeWords.isNotEmpty()) {
+                append(anchorBeforeWords.joinToString("""\s+""") { Regex.escape(it) })
                 append("""[\s\S]{0,60}?""")
             }
             append(corePattern)
-            if (anchorAfter != null && anchorBefore == null) {
+            if (anchorAfterWords.isNotEmpty() && anchorBeforeWords.isEmpty()) {
                 append("""[\s\S]{0,40}?""")
-                append(Regex.escape(anchorAfter))
+                append(anchorAfterWords.joinToString("""\s+""") { Regex.escape(it) })
             }
         }
 
         val rule = ParserRuleEntity(
             id = UuidGenerator.newId(now),
-            name = "${appLabel.ifBlank { packageName.substringAfterLast('.') }} — авто (${anchorBefore ?: anchorAfter})",
+            name = "${appLabel.ifBlank { packageName.substringAfterLast('.') }} — авто ($anchorLabel)",
             packageName = packageName,
             action = ParserRuleAction.MATCH.name,
             transactionType = type.name,
@@ -209,14 +210,34 @@ object ParserRuleSynthesizer {
         }
     }
 
-    private fun buildCombined(title: String, text: String): String {
-        val cleanTitle = title.trim()
-        val cleanText = text.trim()
-        return when {
-            cleanTitle.isEmpty() -> cleanText
-            cleanText.isEmpty() -> cleanTitle
-            cleanText.startsWith(cleanTitle) -> cleanText
-            else -> "$cleanTitle\n$cleanText"
+    private fun extractAnchorWords(slice: String, fromEnd: Boolean): List<String> {
+        val matches = wordRegex.findAll(slice)
+            .filter { it.value.lowercase() !in anchorStopwords }
+            .toList()
+        if (matches.isEmpty()) return emptyList()
+        if (matches.size == 1) return listOf(matches.first().value)
+
+        return if (fromEnd) {
+            val second = matches[matches.size - 1]
+            val first = matches[matches.size - 2]
+            val between = slice.substring(first.range.last + 1, second.range.first)
+            if (between.isNotEmpty() && between.all { it.isWhitespace() }) {
+                listOf(first.value, second.value)
+            } else {
+                listOf(second.value)
+            }
+        } else {
+            val first = matches[0]
+            val second = matches[1]
+            val between = slice.substring(first.range.last + 1, second.range.first)
+            if (between.isNotEmpty() && between.all { it.isWhitespace() }) {
+                listOf(first.value, second.value)
+            } else {
+                listOf(first.value)
+            }
         }
     }
+
+    private fun buildCombined(title: String, text: String): String =
+        buildCombinedNotificationText(title, text)
 }
