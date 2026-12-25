@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kopilochka.app.data.local.DefaultIds
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
 import com.kopilochka.app.domain.currency.CurrencyConverter
+import com.kopilochka.app.domain.merchant.MerchantCleaner
 import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.domain.model.TransactionSource
 import com.kopilochka.app.domain.model.TransactionType
@@ -221,20 +222,28 @@ fun InboxScreen(
                                 val sugType = raw.suggestedType?.let {
                                     runCatching { TransactionType.valueOf(it) }.getOrNull()
                                 } ?: TransactionType.EXPENSE
+                                val cleaned = MerchantCleaner.analyze(
+                                    rawNote = null,
+                                    rawTitle = raw.title,
+                                    rawText = raw.text,
+                                    ownAccountNumber = matchedAccount?.accountNumber,
+                                    fallbackAccountName = raw.appLabel.ifBlank { matchedAccount?.name ?: "Операция" }
+                                )
                                 editorInitial = TransactionEditorInitial(
                                     type = sugType,
                                     amount = raw.suggestedAmount?.stripTrailingZeros()?.toPlainString().orEmpty(),
                                     currency = raw.suggestedCurrency ?: matchedAccount?.defaultCurrency ?: "VND",
                                     accountId = matchedAccount?.id ?: DefaultIds.ACC_CASH_VND,
                                     note = raw.text.take(140),
-                                    merchant = raw.appLabel,
+                                    merchant = cleaned.merchant,
                                     timestamp = raw.postTime,
                                     source = TransactionSource.NOTIFICATION.name,
                                     rawNotificationId = raw.id,
                                     rawNotificationPackage = raw.packageName,
                                     rawNotificationTitle = raw.title,
                                     rawNotificationText = raw.text,
-                                    rawNotificationAppLabel = raw.appLabel
+                                    rawNotificationAppLabel = raw.appLabel,
+                                    counterpartyAccount = cleaned.counterpartyAccount
                                 )
                             },
                             onToRule = {

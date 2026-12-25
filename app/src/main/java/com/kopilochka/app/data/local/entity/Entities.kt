@@ -156,6 +156,52 @@ data class TransactionEntity(
     val linkedTransactionId: String? = null,
     val suggestedLinkTransactionId: String? = null,
     val rawNotificationId: String? = null,
+    val counterpartyAccount: String? = null,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null
+)
+
+@Serializable
+@Entity(
+    tableName = "counterparties",
+    indices = [Index("accountNumber"), Index("deletedAt")]
+)
+data class CounterpartyEntity(
+    @PrimaryKey val id: String,
+    val displayName: String,
+    val accountNumber: String? = null,
+    val matchKeyword: String? = null,
+    val defaultCategoryId: String? = null,
+    val defaultType: String? = null, // EXPENSE, INCOME, TRANSFER, or null
+    val note: String? = null,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null
+)
+
+@Serializable
+@Entity(
+    tableName = "transaction_rules",
+    indices = [Index("priority"), Index("deletedAt")]
+)
+data class TransactionRuleEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val textContains: String? = null,
+    val counterpartyAccount: String? = null,
+    val sourceAccountId: String? = null,
+    val matchType: String? = null, // EXPENSE, INCOME, TRANSFER, or null
+    val minAmount: BigDecimal? = null,
+    val maxAmount: BigDecimal? = null,
+    val currency: String? = null,
+    val useRegex: Boolean = false,
+    val actionIgnore: Boolean = false,
+    val setMerchant: String? = null,
+    val setCategoryId: String? = null,
+    val setType: String? = null, // EXPENSE, INCOME, TRANSFER, or null
+    val priority: Int = 50,
+    val isEnabled: Boolean = true,
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null

@@ -2,19 +2,24 @@ package com.kopilochka.app.data.repository
 
 import com.kopilochka.app.data.local.DatabaseSeeder
 import com.kopilochka.app.data.local.DefaultIds
+import com.kopilochka.app.data.local.entity.CounterpartyEntity
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
+import com.kopilochka.app.data.local.entity.TransactionRuleEntity
 import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.domain.model.TransactionType
+import com.kopilochka.app.domain.rules.RetroactiveMatch
 import com.kopilochka.app.testfakes.FakeExchangeRateApi
 import com.kopilochka.app.testfakes.FakeTransactionRunner
 import com.kopilochka.app.testfakes.FakeUserPreferencesSource
 import com.kopilochka.app.testfakes.InMemoryAccountDao
 import com.kopilochka.app.testfakes.InMemoryCategoryDao
 import com.kopilochka.app.testfakes.InMemoryCategoryRuleDao
+import com.kopilochka.app.testfakes.InMemoryCounterpartyDao
 import com.kopilochka.app.testfakes.InMemoryExchangeRateDao
 import com.kopilochka.app.testfakes.InMemoryParserRuleDao
 import com.kopilochka.app.testfakes.InMemoryRawNotificationDao
 import com.kopilochka.app.testfakes.InMemoryTransactionDao
+import com.kopilochka.app.testfakes.InMemoryTransactionRuleDao
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -24,7 +29,16 @@ import java.math.BigDecimal
 
 class KopilochkaRepositoryTest {
 
-    private fun buildRepo(): Triple<KopilochkaRepository, InMemoryAccountDao, Pair<InMemoryTransactionDao, InMemoryRawNotificationDao>> {
+    private data class RepoFixture(
+        val repo: KopilochkaRepository,
+        val accountDao: InMemoryAccountDao,
+        val txDao: InMemoryTransactionDao,
+        val rawDao: InMemoryRawNotificationDao,
+        val cpDao: InMemoryCounterpartyDao,
+        val txRuleDao: InMemoryTransactionRuleDao
+    )
+
+    private fun buildFixture(): RepoFixture {
         val now = 1_766_174_520_000L
         val accounts = DatabaseSeeder.defaultAccounts(now).map {
             if (it.id == DefaultIds.ACC_CASH_VND || it.id == DefaultIds.ACC_VIETINBANK) {
@@ -37,6 +51,8 @@ class KopilochkaRepositoryTest {
         val parserRuleDao = InMemoryParserRuleDao(DatabaseSeeder.defaultParserRules(now))
         val rawDao = InMemoryRawNotificationDao()
         val txDao = InMemoryTransactionDao()
+        val cpDao = InMemoryCounterpartyDao()
+        val txRuleDao = InMemoryTransactionRuleDao()
         val rateDao = InMemoryExchangeRateDao(DatabaseSeeder.defaultExchangeRates(now))
         val rateRepo = ExchangeRateRepository(rateDao, FakeExchangeRateApi(), FakeUserPreferencesSource())
         val repo = KopilochkaRepository(
@@ -46,10 +62,17 @@ class KopilochkaRepositoryTest {
             parserRuleDao = parserRuleDao,
             rawNotificationDao = rawDao,
             transactionDao = txDao,
+            counterpartyDao = cpDao,
+            transactionRuleDao = txRuleDao,
             transactionRunner = FakeTransactionRunner(),
             exchangeRateRepository = rateRepo
         )
-        return Triple(repo, accountDao, txDao to rawDao)
+        return RepoFixture(repo, accountDao, txDao, rawDao, cpDao, txRuleDao)
+    }
+
+    private fun buildRepo(): Triple<KopilochkaRepository, InMemoryAccountDao, Pair<InMemoryTransactionDao, InMemoryRawNotificationDao>> {
+        val f = buildFixture()
+        return Triple(f.repo, f.accountDao, f.txDao to f.rawDao)
     }
 
     @Test
@@ -176,5 +199,59 @@ class KopilochkaRepositoryTest {
         assertNull(txDao.getById(txId))
         assertEquals(RawNotificationStatus.IGNORED.name, rawDao.getById("raw-1")!!.status)
         assertEquals(0, BigDecimal("1000000").compareTo(accountDao.getById(DefaultIds.ACC_CASH_VND)!!.currentBalance))
+    }
+
+    @Test
+    fun `applyRetroactiveMatches updates fields without breaking balance and deletes with revert`() = runTest {
+        val f = buildFixture()
+        val ts = 1_766_174_520_000L
+
+        val tx1 = f.repo.saveTransaction(null, TransactionType.EXPENSE, BigDecimal("100000"), "VND", DefaultIds.ACC_CASH_VND, DefaultIds.CAT_UNCATEGORIZED, "MoMo 1", "VietinBank", ts)
+        val tx2 = f.repo.saveTransaction(null, TransactionType.EXPENSE, BigDecimal("200000"), "VND", DefaultIds.ACC_CASH_VND, DefaultIds.CAT_UNCATEGORIZED, "MoMo 2", "VietinBank", ts)
+        // Balance: 1,000,000 - 100,000 - 200,000 = 700,000
+        assertEquals(0, BigDecimal("700000").compareTo(f.accountDao.getById(DefaultIds.ACC_CASH_VND)!!.currentBalance))
+
+        val affected = f.repo.applyRetroactiveMatches(
+            listOf(
+                RetroactiveMatch(f.txDao.getById(tx1)!!, newMerchant = "MoMo", newCategoryId = DefaultIds.CAT_MOMO, newType = null, willDelete = false),
+                RetroactiveMatch(f.txDao.getById(tx2)!!, newMerchant = null, newCategoryId = null, newType = null, willDelete = true)
+            )
+        )
+        assertEquals(2, affected)
+        assertEquals("MoMo", f.txDao.getById(tx1)!!.merchant)
+        assertEquals(DefaultIds.CAT_MOMO, f.txDao.getById(tx1)!!.categoryId)
+        assertNull(f.txDao.getById(tx2))
+        // Deleting tx2 (200k EXPENSE) reverts balance to 900,000
+        assertEquals(0, BigDecimal("900000").compareTo(f.accountDao.getById(DefaultIds.ACC_CASH_VND)!!.currentBalance))
+    }
+
+    @Test
+    fun `upsertCounterparty deduplicates by accountNumber`() = runTest {
+        val f = buildFixture()
+        val first = f.repo.upsertCounterparty(
+            CounterpartyEntity("cp-1", "Старое имя", "0562 137 304", null, DefaultIds.CAT_MOMO, null, null, 1L, 1L)
+        )
+        val second = f.repo.upsertCounterparty(
+            CounterpartyEntity("cp-2", "Новое имя", "0562137304", null, DefaultIds.CAT_HOUSING, null, null, 2L, 2L)
+        )
+        assertEquals(first.id, second.id)
+        val active = f.cpDao.getActive()
+        assertEquals(1, active.size)
+        assertEquals("Новое имя", active.first().displayName)
+        assertEquals("0562137304", active.first().accountNumber)
+    }
+
+    @Test
+    fun `deleteCategoryAndReassign clears category references in counterparties and transaction rules`() = runTest {
+        val f = buildFixture()
+        f.cpDao.upsert(
+            CounterpartyEntity("cp-1", "Тест", "123456", null, DefaultIds.CAT_CAFE, null, null, 1L, 1L)
+        )
+        f.txRuleDao.upsert(
+            TransactionRuleEntity("tr-1", "Rule", textContains = "cafe", setCategoryId = DefaultIds.CAT_CAFE, createdAt = 1L, updatedAt = 1L)
+        )
+        f.repo.deleteCategoryAndReassign(DefaultIds.CAT_CAFE, DefaultIds.CAT_UNCATEGORIZED)
+        assertNull(f.cpDao.getActive().first().defaultCategoryId)
+        assertNull(f.txRuleDao.getActiveEnabled().first().setCategoryId)
     }
 }

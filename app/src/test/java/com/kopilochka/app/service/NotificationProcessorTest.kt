@@ -2,7 +2,9 @@ package com.kopilochka.app.service
 
 import com.kopilochka.app.data.local.DatabaseSeeder
 import com.kopilochka.app.data.local.DefaultIds
+import com.kopilochka.app.data.local.entity.CounterpartyEntity
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
+import com.kopilochka.app.data.local.entity.TransactionRuleEntity
 import com.kopilochka.app.data.repository.ExchangeRateRepository
 import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.testfakes.FakeExchangeRateApi
@@ -11,10 +13,12 @@ import com.kopilochka.app.testfakes.FakeTransactionRunner
 import com.kopilochka.app.testfakes.FakeUserPreferencesSource
 import com.kopilochka.app.testfakes.InMemoryAccountDao
 import com.kopilochka.app.testfakes.InMemoryCategoryRuleDao
+import com.kopilochka.app.testfakes.InMemoryCounterpartyDao
 import com.kopilochka.app.testfakes.InMemoryExchangeRateDao
 import com.kopilochka.app.testfakes.InMemoryParserRuleDao
 import com.kopilochka.app.testfakes.InMemoryRawNotificationDao
 import com.kopilochka.app.testfakes.InMemoryTransactionDao
+import com.kopilochka.app.testfakes.InMemoryTransactionRuleDao
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
@@ -35,6 +39,8 @@ class NotificationProcessorTest {
         val parserRuleDao = InMemoryParserRuleDao(DatabaseSeeder.defaultParserRules(now))
         val rawDao = InMemoryRawNotificationDao()
         val txDao = InMemoryTransactionDao()
+        val cpDao = InMemoryCounterpartyDao()
+        val txRuleDao = InMemoryTransactionRuleDao()
         val rateDao = InMemoryExchangeRateDao(DatabaseSeeder.defaultExchangeRates(now))
         val rateRepo = ExchangeRateRepository(rateDao, FakeExchangeRateApi(), FakeUserPreferencesSource())
         val seedEnsure = FakeSeedEnsure()
@@ -46,9 +52,11 @@ class NotificationProcessorTest {
             parserRuleDao = parserRuleDao,
             rawNotificationDao = rawDao,
             transactionDao = txDao,
+            counterpartyDao = cpDao,
+            transactionRuleDao = txRuleDao,
             exchangeRateRepository = rateRepo
         )
-        return Fixture(processor, accountDao, rawDao, txDao, seedEnsure)
+        return Fixture(processor, accountDao, rawDao, txDao, cpDao, txRuleDao, seedEnsure)
     }
 
     private data class Fixture(
@@ -56,6 +64,8 @@ class NotificationProcessorTest {
         val accountDao: InMemoryAccountDao,
         val rawDao: InMemoryRawNotificationDao,
         val txDao: InMemoryTransactionDao,
+        val cpDao: InMemoryCounterpartyDao,
+        val txRuleDao: InMemoryTransactionRuleDao,
         val seedEnsure: FakeSeedEnsure
     )
 
@@ -166,5 +176,80 @@ class NotificationProcessorTest {
         )
         assertEquals(RawNotificationStatus.UNPARSED, outcome.status)
         assertTrue(f.seedEnsure.forceCalls >= 1)
+    }
+
+    @Test
+    fun `VietinBank MoMo push cleans merchant, extracts counterpartyAccount, and preserves raw note`() = runTest {
+        val f = buildFixture()
+        val outcome = f.processor.process(
+            packageName = DefaultIds.PKG_VIETINBANK,
+            appLabel = "VietinBank",
+            title = "Уведомление пользовательского приложения",
+            text = "VietinBank:20/12/2025 03:02\nTK:107888445016\nGD:-148,000 VND\nSDC:18,238 VND\nND:MoMo CASHIN 0562137304 162915113790 2009",
+            postTime = 1_766_174_520_000L,
+            allowNetworkRateLookup = false
+        )
+        assertEquals(RawNotificationStatus.PARSED, outcome.status)
+        val tx = f.txDao.getById(outcome.transactionId!!)!!
+        assertEquals("MoMo", tx.merchant)
+        assertEquals("0562137304", tx.counterpartyAccount)
+        assertEquals("MoMo CASHIN 0562137304 162915113790 2009", tx.note)
+    }
+
+    @Test
+    fun `saved counterparty overrides merchant and category for matching account number`() = runTest {
+        val f = buildFixture()
+        f.cpDao.upsert(
+            CounterpartyEntity(
+                id = "cp-landlord",
+                displayName = "Хозяин квартиры",
+                accountNumber = "121957409788",
+                defaultCategoryId = DefaultIds.CAT_HOUSING,
+                createdAt = 1L,
+                updatedAt = 1L
+            )
+        )
+        val outcome = f.processor.process(
+            packageName = DefaultIds.PKG_VIETINBANK,
+            appLabel = "VietinBank",
+            title = "",
+            text = "VietinBank:20/12/2025 02:56\nTK:107888445016\nGD:-140,000 VND\nSDC:166,238 VND\nND:140D61220R6Q9K5H 121957409788",
+            postTime = 1_766_174_520_000L,
+            allowNetworkRateLookup = false
+        )
+        assertEquals(RawNotificationStatus.PARSED, outcome.status)
+        val tx = f.txDao.getById(outcome.transactionId!!)!!
+        assertEquals("Хозяин квартиры", tx.merchant)
+        assertEquals(DefaultIds.CAT_HOUSING, tx.categoryId)
+        assertEquals("121957409788", tx.counterpartyAccount)
+    }
+
+    @Test
+    fun `ignore TransactionRuleEntity skips transaction creation and leaves balance untouched`() = runTest {
+        val f = buildFixture()
+        val beforeBal = f.accountDao.getById(DefaultIds.ACC_VIETINBANK)!!.currentBalance
+        f.txRuleDao.upsert(
+            TransactionRuleEntity(
+                id = "tr-ignore",
+                name = "Ignore own MoMo",
+                textContains = "CASHIN",
+                actionIgnore = true,
+                priority = 10,
+                isEnabled = true,
+                createdAt = 1L,
+                updatedAt = 1L
+            )
+        )
+        val outcome = f.processor.process(
+            packageName = DefaultIds.PKG_VIETINBANK,
+            appLabel = "VietinBank",
+            title = "iPay",
+            text = "VietinBank:20/12/2025 03:02\nTK:107888445016\nGD:-148,000 VND\nSDC:18,238 VND\nND:MoMo CASHIN 0562137304",
+            postTime = 1_766_174_520_000L,
+            allowNetworkRateLookup = false
+        )
+        assertEquals(RawNotificationStatus.IGNORED, outcome.status)
+        assertTrue(f.txDao.getActive().isEmpty())
+        assertEquals(0, beforeBal.compareTo(f.accountDao.getById(DefaultIds.ACC_VIETINBANK)!!.currentBalance))
     }
 }

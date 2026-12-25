@@ -10,10 +10,12 @@ import com.kopilochka.app.data.local.TransactionRunner
 import com.kopilochka.app.data.local.dao.AccountDao
 import com.kopilochka.app.data.local.dao.CategoryDao
 import com.kopilochka.app.data.local.dao.CategoryRuleDao
+import com.kopilochka.app.data.local.dao.CounterpartyDao
 import com.kopilochka.app.data.local.dao.ExchangeRateDao
 import com.kopilochka.app.data.local.dao.ParserRuleDao
 import com.kopilochka.app.data.local.dao.RawNotificationDao
 import com.kopilochka.app.data.local.dao.TransactionDao
+import com.kopilochka.app.data.local.dao.TransactionRuleDao
 import com.kopilochka.app.data.preferences.UserPreferencesRepository
 import com.kopilochka.app.data.preferences.UserPreferencesSource
 import com.kopilochka.app.data.remote.ExchangeRateApi
@@ -40,7 +42,10 @@ object AppModule {
             KopilochkaDatabase::class.java,
             KopilochkaDatabase.DATABASE_NAME
         )
-            .addMigrations(KopilochkaDatabase.MIGRATION_1_2)
+            .addMigrations(
+                KopilochkaDatabase.MIGRATION_1_2,
+                KopilochkaDatabase.MIGRATION_2_3
+            )
             .build()
     }
 
@@ -68,6 +73,8 @@ object AppModule {
     @Provides fun provideRawNotificationDao(db: KopilochkaDatabase): RawNotificationDao = db.rawNotificationDao()
     @Provides fun provideTransactionDao(db: KopilochkaDatabase): TransactionDao = db.transactionDao()
     @Provides fun provideExchangeRateDao(db: KopilochkaDatabase): ExchangeRateDao = db.exchangeRateDao()
+    @Provides fun provideCounterpartyDao(db: KopilochkaDatabase): CounterpartyDao = db.counterpartyDao()
+    @Provides fun provideTransactionRuleDao(db: KopilochkaDatabase): TransactionRuleDao = db.transactionRuleDao()
 
     @Provides
     @Singleton

@@ -10,8 +10,11 @@ import com.kopilochka.app.data.local.DefaultIds
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
 import com.kopilochka.app.data.local.entity.CategoryRuleEntity
+import com.kopilochka.app.data.local.entity.CounterpartyEntity
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
 import com.kopilochka.app.data.local.entity.ParserRuleEntity
+import com.kopilochka.app.data.local.entity.TransactionEntity
+import com.kopilochka.app.data.local.entity.TransactionRuleEntity
 import com.kopilochka.app.data.preferences.UserPreferences
 import com.kopilochka.app.data.preferences.UserPreferencesRepository
 import com.kopilochka.app.data.repository.ExchangeRateRepository
@@ -23,15 +26,19 @@ import com.kopilochka.app.domain.model.UsdtUsdMode
 import com.kopilochka.app.domain.model.UuidGenerator
 import com.kopilochka.app.domain.parser.NotificationParserEngine
 import com.kopilochka.app.domain.parser.ParseResult
+import com.kopilochka.app.domain.rules.RetroactiveMatch
 import com.kopilochka.app.service.NotificationProcessor
 import com.kopilochka.app.service.ProcessingOutcome
 import com.kopilochka.app.worker.RatesSyncWorker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -42,6 +49,9 @@ data class SettingsUiState(
     val categories: List<CategoryEntity> = emptyList(),
     val categoryRules: List<CategoryRuleEntity> = emptyList(),
     val parserRules: List<ParserRuleEntity> = emptyList(),
+    val counterparties: List<CounterpartyEntity> = emptyList(),
+    val transactionRules: List<TransactionRuleEntity> = emptyList(),
+    val allTransactions: List<TransactionEntity> = emptyList(),
     val rates: List<ExchangeRateEntity> = emptyList(),
     val prefs: UserPreferences = UserPreferences(),
     val isRefreshingRates: Boolean = false,
@@ -63,6 +73,8 @@ class SettingsViewModel @Inject constructor(
     private val isRefreshingRates = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
     private val lastSimulationResult = MutableStateFlow<String?>(null)
+    private val _legacyCleanupCount = MutableStateFlow<Int?>(null)
+    val legacyCleanupCount: StateFlow<Int?> = _legacyCleanupCount.asStateFlow()
 
     private val baseFlow = combine(
         repository.observeAccounts(),
@@ -74,25 +86,43 @@ class SettingsViewModel @Inject constructor(
         BaseBundle(accounts, categories, catRules, parserRules, rates)
     }
 
-    val uiState: StateFlow<SettingsUiState> = combine(
-        baseFlow,
-        prefsRepo.preferences,
+    private val automationFlow = combine(
+        repository.observeCounterparties(),
+        repository.observeTransactionRules(),
+        repository.observeTransactions().flowOn(Dispatchers.Default)
+    ) { counterparties, txRules, allTxs ->
+        AutomationBundle(counterparties, txRules, allTxs)
+    }
+
+    private val transientFlow = combine(
         isRefreshingRates,
         statusMessage,
         lastSimulationResult
-    ) { base, prefs, refreshing, msg, simResult ->
+    ) { refreshing, msg, simResult ->
+        Triple(refreshing, msg, simResult)
+    }
+
+    val uiState: StateFlow<SettingsUiState> = combine(
+        baseFlow,
+        automationFlow,
+        prefsRepo.preferences,
+        transientFlow
+    ) { base, auto, prefs, (refreshing, msg, simResult) ->
         SettingsUiState(
             accounts = base.accounts,
             categories = base.categories,
             categoryRules = base.categoryRules,
             parserRules = base.parserRules,
+            counterparties = auto.counterparties,
+            transactionRules = auto.transactionRules,
+            allTransactions = auto.allTransactions,
             rates = base.rates,
             prefs = prefs,
             isRefreshingRates = refreshing,
             statusMessage = msg,
             lastSimulationResult = simResult
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SettingsUiState()
@@ -104,6 +134,12 @@ class SettingsViewModel @Inject constructor(
         val categoryRules: List<CategoryRuleEntity>,
         val parserRules: List<ParserRuleEntity>,
         val rates: List<ExchangeRateEntity>
+    )
+
+    private data class AutomationBundle(
+        val counterparties: List<CounterpartyEntity>,
+        val transactionRules: List<TransactionRuleEntity>,
+        val allTransactions: List<TransactionEntity>
     )
 
     fun clearStatusMessage() {
@@ -276,6 +312,115 @@ class SettingsViewModel @Inject constructor(
 
     fun deleteParserRule(id: String) {
         viewModelScope.launch { repository.deleteParserRule(id) }
+    }
+
+    // --- Counterparties & Legacy Cleanup ---
+    fun saveCounterparty(
+        existing: CounterpartyEntity?,
+        displayName: String,
+        accountNumber: String?,
+        matchKeyword: String?,
+        defaultCategoryId: String?,
+        defaultType: String?,
+        note: String?,
+        applyToPast: Boolean,
+        matches: List<RetroactiveMatch>
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val entity = existing?.copy(
+                displayName = displayName,
+                accountNumber = accountNumber,
+                matchKeyword = matchKeyword,
+                defaultCategoryId = defaultCategoryId,
+                defaultType = defaultType,
+                note = note,
+                updatedAt = now
+            ) ?: CounterpartyEntity(
+                id = UuidGenerator.newId(now),
+                displayName = displayName,
+                accountNumber = accountNumber,
+                matchKeyword = matchKeyword,
+                defaultCategoryId = defaultCategoryId,
+                defaultType = defaultType,
+                note = note,
+                createdAt = now,
+                updatedAt = now
+            )
+            repository.upsertCounterparty(entity)
+            val updated = if (applyToPast && matches.isNotEmpty()) {
+                repository.applyRetroactiveMatches(matches)
+            } else {
+                0
+            }
+            statusMessage.value = if (updated > 0) {
+                "Контрагент «$displayName» сохранён, обновлено операций: $updated"
+            } else {
+                "Контрагент «$displayName» сохранён"
+            }
+        }
+    }
+
+    fun deleteCounterparty(id: String) {
+        viewModelScope.launch {
+            repository.deleteCounterparty(id)
+            statusMessage.value = "Контрагент удалён"
+        }
+    }
+
+    fun requestLegacyCleanupPreview() {
+        viewModelScope.launch {
+            val preview = repository.previewLegacyMerchantCleanup()
+            _legacyCleanupCount.value = preview.size
+        }
+    }
+
+    fun dismissLegacyCleanupPreview() {
+        _legacyCleanupCount.value = null
+    }
+
+    fun applyLegacyCleanup() {
+        _legacyCleanupCount.value = null
+        viewModelScope.launch {
+            val count = repository.applyLegacyMerchantCleanup()
+            statusMessage.value = if (count > 0) {
+                "Очищено операций: $count"
+            } else {
+                "Все названия уже очищены"
+            }
+        }
+    }
+
+    // --- Transaction Rules (non-regex builder) ---
+    fun toggleTransactionRule(rule: TransactionRuleEntity, enabled: Boolean) {
+        viewModelScope.launch { repository.upsertTransactionRule(rule.copy(isEnabled = enabled)) }
+    }
+
+    fun saveTransactionRule(
+        rule: TransactionRuleEntity,
+        applyToPast: Boolean,
+        matches: List<RetroactiveMatch>
+    ) {
+        viewModelScope.launch {
+            repository.upsertTransactionRule(rule)
+            val affected = if (applyToPast && matches.isNotEmpty()) {
+                repository.applyRetroactiveMatches(matches)
+            } else {
+                0
+            }
+            statusMessage.value = when {
+                affected > 0 && rule.actionIgnore -> "Правило сохранено, удалено операций: $affected"
+                affected > 0 -> "Правило сохранено, обновлено операций: $affected"
+                else -> "Правило «${rule.name}» сохранено"
+            }
+        }
+    }
+
+    fun deleteTransactionRule(id: String) {
+        viewModelScope.launch {
+            repository.deleteTransactionRule(id)
+            statusMessage.value = "Правило удалено"
+        }
     }
 
     fun dryRunParse(packageName: String, title: String, text: String) {

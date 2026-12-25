@@ -5,17 +5,21 @@ import com.kopilochka.app.data.local.TransactionRunner
 import com.kopilochka.app.data.local.dao.AccountDao
 import com.kopilochka.app.data.local.dao.CategoryDao
 import com.kopilochka.app.data.local.dao.CategoryRuleDao
+import com.kopilochka.app.data.local.dao.CounterpartyDao
 import com.kopilochka.app.data.local.dao.ExchangeRateDao
 import com.kopilochka.app.data.local.dao.ParserRuleDao
 import com.kopilochka.app.data.local.dao.RawNotificationDao
 import com.kopilochka.app.data.local.dao.TransactionDao
+import com.kopilochka.app.data.local.dao.TransactionRuleDao
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
 import com.kopilochka.app.data.local.entity.CategoryRuleEntity
+import com.kopilochka.app.data.local.entity.CounterpartyEntity
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
 import com.kopilochka.app.data.local.entity.ParserRuleEntity
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
 import com.kopilochka.app.data.local.entity.TransactionEntity
+import com.kopilochka.app.data.local.entity.TransactionRuleEntity
 import com.kopilochka.app.data.preferences.UserPreferences
 import com.kopilochka.app.data.preferences.UserPreferencesSource
 import com.kopilochka.app.data.remote.ExchangeRateApi
@@ -224,6 +228,8 @@ class InMemoryTransactionDao(initial: List<TransactionEntity> = emptyList()) : T
     private val items = MutableStateFlow(initial.associateBy { it.id })
     override fun observeActive(): Flow<List<TransactionEntity>> =
         items.map { m -> m.values.filter { it.deletedAt == null }.sortedByDescending { it.timestamp } }
+    override suspend fun getActive(): List<TransactionEntity> =
+        items.value.values.filter { it.deletedAt == null }.sortedByDescending { it.timestamp }
     override fun observeBetween(startMs: Long, endMs: Long): Flow<List<TransactionEntity>> =
         items.map { m -> m.values.filter { it.deletedAt == null && it.timestamp in startMs..endMs }.sortedByDescending { it.timestamp } }
     override suspend fun getById(id: String): TransactionEntity? =
@@ -294,6 +300,62 @@ class InMemoryTransactionDao(initial: List<TransactionEntity> = emptyList()) : T
             } else t
         }
         return count
+    }
+    override suspend fun deleteAll() { items.value = emptyMap() }
+}
+
+class InMemoryCounterpartyDao(initial: List<CounterpartyEntity> = emptyList()) : CounterpartyDao {
+    private val items = MutableStateFlow(initial.associateBy { it.id })
+    override fun observeActive(): Flow<List<CounterpartyEntity>> =
+        items.map { m -> m.values.filter { it.deletedAt == null }.sortedBy { it.displayName } }
+    override suspend fun getActive(): List<CounterpartyEntity> =
+        items.value.values.filter { it.deletedAt == null }.sortedBy { it.displayName }
+    override suspend fun getByAccountNumber(accountNumber: String): CounterpartyEntity? =
+        items.value.values.firstOrNull { it.accountNumber == accountNumber && it.deletedAt == null }
+    override suspend fun getAllIncludingDeleted(): List<CounterpartyEntity> = items.value.values.toList()
+    override suspend fun upsert(item: CounterpartyEntity) { items.value = items.value + (item.id to item) }
+    override suspend fun upsertAll(items: List<CounterpartyEntity>) {
+        val m = this.items.value.toMutableMap()
+        items.forEach { m[it.id] = it }
+        this.items.value = m
+    }
+    override suspend fun softDelete(id: String, deletedAt: Long) {
+        val existing = items.value[id] ?: return
+        items.value = items.value + (id to existing.copy(deletedAt = deletedAt, updatedAt = deletedAt))
+    }
+    override suspend fun reassignCategory(oldCategoryId: String, newCategoryId: String?, updatedAt: Long) {
+        items.value = items.value.mapValues { (_, cp) ->
+            if (cp.defaultCategoryId == oldCategoryId && cp.deletedAt == null) {
+                cp.copy(defaultCategoryId = newCategoryId, updatedAt = updatedAt)
+            } else cp
+        }
+    }
+    override suspend fun deleteAll() { items.value = emptyMap() }
+}
+
+class InMemoryTransactionRuleDao(initial: List<TransactionRuleEntity> = emptyList()) : TransactionRuleDao {
+    private val items = MutableStateFlow(initial.associateBy { it.id })
+    override fun observeActive(): Flow<List<TransactionRuleEntity>> =
+        items.map { m -> m.values.filter { it.deletedAt == null }.sortedBy { it.priority } }
+    override suspend fun getActiveEnabled(): List<TransactionRuleEntity> =
+        items.value.values.filter { it.deletedAt == null && it.isEnabled }.sortedBy { it.priority }
+    override suspend fun getAllIncludingDeleted(): List<TransactionRuleEntity> = items.value.values.toList()
+    override suspend fun upsert(rule: TransactionRuleEntity) { items.value = items.value + (rule.id to rule) }
+    override suspend fun upsertAll(rules: List<TransactionRuleEntity>) {
+        val m = items.value.toMutableMap()
+        rules.forEach { m[it.id] = it }
+        items.value = m
+    }
+    override suspend fun softDelete(id: String, deletedAt: Long) {
+        val existing = items.value[id] ?: return
+        items.value = items.value + (id to existing.copy(deletedAt = deletedAt, updatedAt = deletedAt))
+    }
+    override suspend fun reassignCategory(oldCategoryId: String, newCategoryId: String?, updatedAt: Long) {
+        items.value = items.value.mapValues { (_, r) ->
+            if (r.setCategoryId == oldCategoryId && r.deletedAt == null) {
+                r.copy(setCategoryId = newCategoryId, updatedAt = updatedAt)
+            } else r
+        }
     }
     override suspend fun deleteAll() { items.value = emptyMap() }
 }

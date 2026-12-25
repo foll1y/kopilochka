@@ -9,6 +9,7 @@ import com.kopilochka.app.data.local.entity.ExchangeRateEntity
 import com.kopilochka.app.data.local.entity.ParserRuleEntity
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
 import com.kopilochka.app.data.repository.KopilochkaRepository
+import com.kopilochka.app.domain.merchant.MerchantCleaner
 import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.domain.model.TransactionType
 import com.kopilochka.app.domain.parser.KnownPackages
@@ -178,6 +179,13 @@ class InboxViewModel @Inject constructor(
             ?: groupId?.let { gid -> accounts.firstOrNull { it.id == gid } }
             ?: accounts.firstOrNull { it.id == DefaultIds.ACC_CASH_VND }
             ?: return
+        val cleaned = MerchantCleaner.analyze(
+            rawNote = null,
+            rawTitle = raw.title,
+            rawText = raw.text,
+            ownAccountNumber = account.accountNumber,
+            fallbackAccountName = raw.appLabel.ifBlank { account.name }
+        )
         val learnedRule = ParserRuleSynthesizer.synthesize(
             packageName = raw.packageName,
             appLabel = raw.appLabel,
@@ -200,10 +208,11 @@ class InboxViewModel @Inject constructor(
                     DefaultIds.CAT_UNCATEGORIZED
                 },
                 note = raw.text.take(140),
-                merchant = raw.appLabel.ifBlank { account.name },
+                merchant = cleaned.merchant,
                 timestamp = raw.postTime,
                 rawNotificationId = raw.id,
-                learnParserRule = learnedRule
+                learnParserRule = learnedRule,
+                counterpartyAccount = cleaned.counterpartyAccount
             )
             statusMessage.value = if (learnedRule != null) {
                 "Сохранено и выучено правило «${learnedRule.name}»"

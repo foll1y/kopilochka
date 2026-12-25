@@ -72,6 +72,7 @@ import com.kopilochka.app.ui.components.CategoryIcons
 import com.kopilochka.app.ui.components.DateFormatters
 import com.kopilochka.app.ui.components.DropdownOption
 import com.kopilochka.app.ui.components.KopilochkaDropdownPill
+import com.kopilochka.app.ui.components.LearnFromEditDialog
 import com.kopilochka.app.ui.components.TransactionEditorInitial
 import com.kopilochka.app.ui.components.TransactionEditorSheet
 import com.kopilochka.app.ui.theme.KopilochkaTheme
@@ -84,6 +85,7 @@ fun FeedScreen(
 ) {
     val c = KopilochkaTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val editorTransactions by viewModel.editorTransactions.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var editorInitial by remember { mutableStateOf<TransactionEditorInitial?>(null) }
@@ -212,25 +214,6 @@ fun FeedScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val typeChips = listOf(
-                            null to "Все",
-                            TransactionType.EXPENSE to "Расходы",
-                            TransactionType.INCOME to "Доходы"
-                        )
-                        typeChips.forEach { (type, label) ->
-                            val active = state.filterType == type
-                            FlatFilterPill(
-                                label = label,
-                                selected = active,
-                                onClick = { viewModel.setFilterType(type) }
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(16.dp)
-                                .background(c.divider)
-                        )
                         FlatFilterPill(
                             label = "Все счета",
                             selected = state.filterAccountId == null,
@@ -432,6 +415,48 @@ fun FeedScreen(
                     }
                 }
 
+                // Persistent type filter chips
+                item(key = "type_filters") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val chips = listOf(
+                            null to "Все",
+                            TransactionType.EXPENSE to "Траты",
+                            TransactionType.INCOME to "Доходы",
+                            TransactionType.TRANSFER to "Переводы"
+                        )
+                        chips.forEach { (type, label) ->
+                            val active = state.filterType == type
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (active) c.accent else c.surface)
+                                    .border(
+                                        1.dp,
+                                        if (active) c.accent else c.divider,
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { viewModel.setFilterType(type) }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) c.onAccent else c.muted,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Flat day-grouped transaction list with hairline dividers
                 if (state.groupedTransactions.isEmpty()) {
                     item(key = "empty") {
@@ -442,23 +467,42 @@ fun FeedScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            val hasTypeFilter = state.filterType != null
                             Text(
-                                text = if (state.searchOpen) "Ничего не найдено" else "Операций пока нет",
+                                text = when {
+                                    state.searchOpen -> "Ничего не найдено"
+                                    hasTypeFilter -> "Нет операций в этом фильтре"
+                                    else -> "Операций пока нет"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = c.text
                             )
                             Text(
-                                text = "Включите доступ к пушам в «Ещё» или нажмите «+» по центру внизу",
+                                text = if (hasTypeFilter) {
+                                    "Попробуйте выбрать другой тип или сбросить фильтр"
+                                } else {
+                                    "Включите доступ к пушам в «Ещё» или нажмите «+» по центру внизу"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.muted
                             )
+                            if (hasTypeFilter) {
+                                TextButton(onClick = { viewModel.setFilterType(null) }) {
+                                    Text("Показать все", color = c.accent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
                 } else {
                     state.groupedTransactions.forEach { (date, txs) ->
                         item(key = "hdr_$date") {
-                            val dayExp = state.dayExpenseTotals[date] ?: BigDecimal.ZERO
+                            val dayTotal = state.dayFilteredTotals[date] ?: BigDecimal.ZERO
+                            val dayPrefix = when (state.filterType) {
+                                TransactionType.INCOME -> "+"
+                                TransactionType.TRANSFER -> "↔ "
+                                else -> "−"
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -472,11 +516,11 @@ fun FeedScreen(
                                     fontWeight = FontWeight.Medium,
                                     color = c.muted
                                 )
-                                if (dayExp > BigDecimal.ZERO) {
+                                if (dayTotal > BigDecimal.ZERO) {
                                     Text(
-                                        text = "−${CurrencyConverter.formatDisplayCurrency(dayExp, state.displayCurrency)}",
+                                        text = "$dayPrefix${CurrencyConverter.formatDisplayCurrency(dayTotal, state.displayCurrency)}",
                                         style = MaterialTheme.typography.labelMedium.merge(TabularStyle),
-                                        color = c.muted
+                                        color = if (state.filterType == TransactionType.INCOME) c.income else c.muted
                                     )
                                 }
                             }
@@ -491,6 +535,7 @@ fun FeedScreen(
                                 primaryCurrency = state.displayCurrency,
                                 onClick = {
                                     val tx = item.entity
+                                    viewModel.loadEditorTransactions()
                                     editorInitial = TransactionEditorInitial(
                                         existingId = tx.id,
                                         type = runCatching { TransactionType.valueOf(tx.type) }
@@ -503,7 +548,8 @@ fun FeedScreen(
                                         merchant = tx.merchant.orEmpty(),
                                         timestamp = tx.timestamp,
                                         source = tx.source,
-                                        rawNotificationId = tx.rawNotificationId
+                                        rawNotificationId = tx.rawNotificationId,
+                                        counterpartyAccount = tx.counterpartyAccount
                                     )
                                 }
                             )
@@ -520,9 +566,28 @@ fun FeedScreen(
             accounts = state.allAccounts,
             categories = state.allCategories,
             ratesMap = state.ratesMap,
+            counterparties = state.counterparties,
+            allTransactions = editorTransactions,
             onDismiss = { editorInitial = null },
             onSave = viewModel::saveTransaction,
-            onDelete = viewModel::deleteTransaction
+            onDelete = viewModel::deleteTransaction,
+            onSaveCounterparty = viewModel::saveCounterpartyFromEditor
+        )
+    }
+
+    state.pendingRuleSuggestion?.let { suggestion ->
+        LearnFromEditDialog(
+            counterpartyAccount = suggestion.counterpartyAccount,
+            suggestedKeyword = suggestion.suggestedKeyword,
+            useAccountMatch = suggestion.useAccountMatch,
+            newMerchant = suggestion.newMerchant,
+            newCategoryId = suggestion.newCategoryId,
+            newType = suggestion.newType,
+            categories = state.allCategories,
+            matchingPast = suggestion.matchingPast,
+            onConditionChange = viewModel::updateRuleSuggestionCondition,
+            onDismiss = viewModel::dismissRuleSuggestion,
+            onConfirm = viewModel::confirmRuleSuggestion
         )
     }
 
@@ -587,6 +652,10 @@ private fun FlatTransactionRow(
     } else {
         primaryCurrency
     }
+    val titleText = tx.merchant?.takeIf { it.isNotBlank() }
+        ?: item.category?.name
+        ?: item.account?.name
+        ?: "Операция"
 
     Row(
         modifier = Modifier
@@ -612,10 +681,7 @@ private fun FlatTransactionRow(
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = tx.merchant?.takeIf { it.isNotBlank() }
-                    ?: item.category?.name
-                    ?: item.account?.name
-                    ?: "Операция",
+                text = titleText,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = c.text,
@@ -625,7 +691,7 @@ private fun FlatTransactionRow(
             Text(
                 text = listOfNotNull(
                     item.category?.name,
-                    item.account?.name,
+                    item.account?.name?.takeIf { !it.equals(titleText, ignoreCase = true) },
                     DateFormatters.formatTime(tx.timestamp)
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,

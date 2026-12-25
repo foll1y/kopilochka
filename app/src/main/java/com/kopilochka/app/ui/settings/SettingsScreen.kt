@@ -30,10 +30,11 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -82,8 +83,9 @@ import java.time.LocalDate
 @Composable
 fun SettingsScreen(
     onOpenTrackedApps: () -> Unit,
+    onOpenCounterparties: () -> Unit,
+    onOpenTransactionRules: () -> Unit,
     onOpenCategories: () -> Unit,
-    onOpenParserRules: () -> Unit,
     onOpenRates: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
@@ -425,17 +427,24 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(color = c.divider, thickness = 0.8.dp)
                     FlatSettingsRow(
-                        icon = Icons.Default.Category,
-                        title = "Категории и автоправила",
-                        subtitle = "${state.categories.size} категорий · ${state.categoryRules.size} правил",
-                        onClick = onOpenCategories
+                        icon = Icons.Default.Person,
+                        title = "Контрагенты и счета",
+                        subtitle = "${state.counterparties.size} сохранённых шаблонов",
+                        onClick = onOpenCounterparties
                     )
                     HorizontalDivider(color = c.divider, thickness = 0.8.dp)
                     FlatSettingsRow(
-                        icon = Icons.Default.Code,
-                        title = "Парсер и симулятор пушей",
-                        subtitle = "${state.parserRules.count { it.isEnabled }} активных regex-правил",
-                        onClick = onOpenParserRules
+                        icon = Icons.Default.Tune,
+                        title = "Правила операций",
+                        subtitle = "${state.transactionRules.count { it.isEnabled }} активных правил · конструктор без regex",
+                        onClick = onOpenTransactionRules
+                    )
+                    HorizontalDivider(color = c.divider, thickness = 0.8.dp)
+                    FlatSettingsRow(
+                        icon = Icons.Default.Category,
+                        title = "Категории",
+                        subtitle = "${state.categories.size} категорий · ${state.categoryRules.size} ключевых слов",
+                        onClick = onOpenCategories
                     )
                     HorizontalDivider(color = c.divider, thickness = 0.8.dp)
                     FlatSettingsRow(

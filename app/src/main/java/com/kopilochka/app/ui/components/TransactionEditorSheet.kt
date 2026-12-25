@@ -51,14 +51,18 @@ import androidx.compose.ui.unit.sp
 import com.kopilochka.app.data.local.DefaultIds
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
+import com.kopilochka.app.data.local.entity.CounterpartyEntity
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
 import com.kopilochka.app.data.local.entity.ParserRuleEntity
+import com.kopilochka.app.data.local.entity.TransactionEntity
 import com.kopilochka.app.domain.currency.CurrencyConverter
+import com.kopilochka.app.domain.merchant.MerchantCleaner
 import com.kopilochka.app.domain.model.DisplayCurrency
 import com.kopilochka.app.domain.model.TransactionSource
 import com.kopilochka.app.domain.model.TransactionType
 import com.kopilochka.app.domain.parser.AmountParser
 import com.kopilochka.app.domain.parser.ParserRuleSynthesizer
+import com.kopilochka.app.domain.rules.RetroactiveMatch
 import com.kopilochka.app.ui.theme.KopilochkaTheme
 import com.kopilochka.app.ui.theme.TabularStyle
 import java.math.BigDecimal
@@ -78,7 +82,8 @@ data class TransactionEditorInitial(
     val rawNotificationPackage: String? = null,
     val rawNotificationTitle: String? = null,
     val rawNotificationText: String? = null,
-    val rawNotificationAppLabel: String? = null
+    val rawNotificationAppLabel: String? = null,
+    val counterpartyAccount: String? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,6 +93,8 @@ fun TransactionEditorSheet(
     accounts: List<AccountEntity>,
     categories: List<CategoryEntity>,
     ratesMap: Map<String, ExchangeRateEntity> = emptyMap(),
+    counterparties: List<CounterpartyEntity> = emptyList(),
+    allTransactions: List<TransactionEntity> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (
         existingId: String?,
@@ -103,7 +110,18 @@ fun TransactionEditorSheet(
         autoRulePattern: String?
     ) -> Unit,
     onDelete: ((String) -> Unit)? = null,
-    onLearnParserRule: ((ParserRuleEntity) -> Unit)? = null
+    onLearnParserRule: ((ParserRuleEntity) -> Unit)? = null,
+    onSaveCounterparty: ((
+        existing: CounterpartyEntity?,
+        displayName: String,
+        accountNumber: String?,
+        matchKeyword: String?,
+        defaultCategoryId: String?,
+        defaultType: String?,
+        note: String?,
+        applyToPast: Boolean,
+        matches: List<RetroactiveMatch>
+    ) -> Unit)? = null
 ) {
     val c = KopilochkaTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -130,23 +148,32 @@ fun TransactionEditorSheet(
     var merchantText by remember { mutableStateOf(initial.merchant) }
     var showNoteFields by remember { mutableStateOf(initial.existingId != null || initial.note.isNotBlank()) }
     var showAllCategories by remember { mutableStateOf(false) }
-    var createAutoRule by remember { mutableStateOf(false) }
+    var showCounterpartyDialog by remember { mutableStateOf(false) }
     val canLearnParserRule = onLearnParserRule != null &&
         initial.existingId == null &&
         !initial.rawNotificationPackage.isNullOrBlank() &&
         !initial.rawNotificationText.isNullOrBlank()
     var learnParserRuleChecked by remember { mutableStateOf(canLearnParserRule) }
-    var autoRulePattern by remember {
-        mutableStateOf(
-            (initial.note.ifBlank { initial.merchant })
-                .split(" ")
-                .take(2)
-                .joinToString(" ")
-                .trim()
-                .take(24)
-        )
-    }
     var amountError by remember { mutableStateOf<String?>(null) }
+
+    val selectedAccount = remember(accounts, selectedAccountId) {
+        accounts.firstOrNull { it.id == selectedAccountId }
+    }
+    val detectedCounterpartyAcc = remember(initial.counterpartyAccount, initial.note, initial.merchant, selectedAccount) {
+        MerchantCleaner.normalizeAccountNumber(initial.counterpartyAccount)
+            ?: MerchantCleaner.extractCounterpartyAccount(
+                note = initial.note,
+                merchant = initial.merchant,
+                ownAccountNumber = selectedAccount?.accountNumber
+            )
+    }
+    val savedCounterparty = remember(counterparties, detectedCounterpartyAcc) {
+        detectedCounterpartyAcc?.let { acc ->
+            counterparties.firstOrNull {
+                MerchantCleaner.normalizeAccountNumber(it.accountNumber) == acc
+            }
+        }
+    }
 
     val parsedAmount = remember(amountText) { AmountParser.parse(amountText) ?: BigDecimal.ZERO }
     val liveConverted = remember(parsedAmount, currencyText, ratesMap) {
@@ -160,11 +187,6 @@ fun TransactionEditorSheet(
             else -> listOf(DisplayCurrency.VND, DisplayCurrency.RUB)
         }
     }
-
-    val showAutoRulePrompt = initial.source == TransactionSource.NOTIFICATION.name &&
-        selectedCategoryId != initial.categoryId &&
-        selectedCategoryId != DefaultIds.CAT_UNCATEGORIZED &&
-        (initial.note.isNotBlank() || initial.merchant.isNotBlank())
 
     val filteredCategories = remember(categories, txType) {
         categories.filter { cat ->
@@ -451,35 +473,58 @@ fun TransactionEditorSheet(
                 }
             }
 
-            if (showAutoRulePrompt) {
-                Column(
+            if (onSaveCounterparty != null && (detectedCounterpartyAcc != null || initial.existingId != null)) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.surface)
                         .border(1.dp, c.divider, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { createAutoRule = !createAutoRule }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Checkbox(checked = createAutoRule, onCheckedChange = { createAutoRule = it })
                         Text(
-                            "Создать автоправило для похожих пушей?",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.text
+                            text = if (detectedCounterpartyAcc != null) {
+                                "Счёт контрагента"
+                            } else {
+                                "Контрагент"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.muted
                         )
+                        if (detectedCounterpartyAcc != null) {
+                            Text(
+                                text = detectedCounterpartyAcc,
+                                style = MaterialTheme.typography.bodySmall.merge(TabularStyle),
+                                fontWeight = FontWeight.Medium,
+                                color = c.text
+                            )
+                        }
+                        if (savedCounterparty != null) {
+                            Text(
+                                text = "Сохранён: ${savedCounterparty.displayName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.accent
+                            )
+                        }
                     }
-                    if (createAutoRule) {
-                        OutlinedTextField(
-                            value = autoRulePattern,
-                            onValueChange = { autoRulePattern = it },
-                            label = { Text("Ключевое слово из текста") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(c.accentSoft)
+                            .clickable { showCounterpartyDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = if (savedCounterparty != null) "Изменить" else "Запомнить счёт",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.accent
                         )
                     }
                 }
@@ -507,7 +552,7 @@ fun TransactionEditorSheet(
                 }
             }
 
-            // Expandable note & merchant fields
+            // Expandable name & note fields
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -517,7 +562,7 @@ fun TransactionEditorSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (noteText.isBlank() && merchantText.isBlank()) "Добавить заметку или магазин" else "Заметка / магазин",
+                    text = if (noteText.isBlank() && merchantText.isBlank()) "Добавить название или заметку" else "Название и исходный текст",
                     style = MaterialTheme.typography.labelMedium,
                     color = c.muted
                 )
@@ -530,20 +575,21 @@ fun TransactionEditorSheet(
             }
 
             if (showNoteFields) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = merchantText,
                         onValueChange = { merchantText = it },
-                        label = { Text("Магазин") },
+                        label = { Text("Название") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = noteText,
                         onValueChange = { noteText = it },
-                        label = { Text("Заметка") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.2f)
+                        label = { Text("Заметка / исходный текст пуша") },
+                        minLines = 1,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -622,9 +668,10 @@ fun TransactionEditorSheet(
                         merchantText.ifBlank { null },
                         initial.timestamp,
                         initial.rawNotificationId,
-                        if (showAutoRulePrompt && createAutoRule && autoRulePattern.isNotBlank()) autoRulePattern else null
+                        null
                     )
-                    if (canLearnParserRule && learnParserRuleChecked && onLearnParserRule != null) {
+                    val learnCb = onLearnParserRule
+                    if (canLearnParserRule && learnParserRuleChecked && learnCb != null) {
                         val learned = ParserRuleSynthesizer.synthesize(
                             packageName = initial.rawNotificationPackage!!,
                             appLabel = initial.rawNotificationAppLabel.orEmpty(),
@@ -634,7 +681,7 @@ fun TransactionEditorSheet(
                             amount = amount,
                             currency = currencyText.uppercase()
                         )
-                        if (learned != null) onLearnParserRule(learned)
+                        if (learned != null) learnCb(learned)
                     }
                     onDismiss()
                 },
@@ -650,5 +697,48 @@ fun TransactionEditorSheet(
                 Text("Сохранить операцию", fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+
+    if (showCounterpartyDialog && onSaveCounterparty != null) {
+        val suggestedName = savedCounterparty?.displayName
+            ?: MerchantCleaner.suggestMatchKeyword(merchantText, noteText, selectedAccount?.name)
+            ?: merchantText
+        val suggestedKeyword = savedCounterparty?.matchKeyword
+            ?: if (detectedCounterpartyAcc == null) {
+                MerchantCleaner.suggestMatchKeyword(merchantText, noteText, selectedAccount?.name).orEmpty()
+            } else {
+                ""
+            }
+        SaveCounterpartyDialog(
+            existing = savedCounterparty,
+            initialDisplayName = suggestedName,
+            initialAccountNumber = savedCounterparty?.accountNumber ?: detectedCounterpartyAcc.orEmpty(),
+            initialMatchKeyword = suggestedKeyword,
+            initialCategoryId = savedCounterparty?.defaultCategoryId
+                ?: selectedCategoryId.takeIf { it != DefaultIds.CAT_UNCATEGORIZED },
+            initialDefaultType = savedCounterparty?.defaultType ?: txType.name,
+            initialNote = savedCounterparty?.note.orEmpty(),
+            categories = categories,
+            allTransactions = allTransactions,
+            excludeTxId = initial.existingId,
+            onDismiss = { showCounterpartyDialog = false },
+            onSave = { name, accNum, kw, catId, defType, cpNote, applyToPast, matches ->
+                onSaveCounterparty(
+                    savedCounterparty,
+                    name,
+                    accNum,
+                    kw,
+                    catId,
+                    defType,
+                    cpNote,
+                    applyToPast,
+                    matches
+                )
+                merchantText = name
+                if (catId != null) selectedCategoryId = catId
+                defType?.let { runCatching { TransactionType.valueOf(it) }.getOrNull() }?.let { txType = it }
+                showCounterpartyDialog = false
+            }
+        )
     }
 }

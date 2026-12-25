@@ -5,18 +5,27 @@ import com.kopilochka.app.data.local.TransactionRunner
 import com.kopilochka.app.data.local.dao.AccountDao
 import com.kopilochka.app.data.local.dao.CategoryDao
 import com.kopilochka.app.data.local.dao.CategoryRuleDao
+import com.kopilochka.app.data.local.dao.CounterpartyDao
 import com.kopilochka.app.data.local.dao.ParserRuleDao
 import com.kopilochka.app.data.local.dao.RawNotificationDao
 import com.kopilochka.app.data.local.dao.TransactionDao
+import com.kopilochka.app.data.local.dao.TransactionRuleDao
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
 import com.kopilochka.app.data.local.entity.CategoryRuleEntity
+import com.kopilochka.app.data.local.entity.CounterpartyEntity
 import com.kopilochka.app.data.local.entity.ParserRuleEntity
 import com.kopilochka.app.data.local.entity.TransactionEntity
+import com.kopilochka.app.data.local.entity.TransactionRuleEntity
+import com.kopilochka.app.domain.merchant.CleanedMerchantResult
+import com.kopilochka.app.domain.merchant.MerchantCleaner
 import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.domain.model.TransactionSource
 import com.kopilochka.app.domain.model.TransactionType
 import com.kopilochka.app.domain.model.UuidGenerator
+import com.kopilochka.app.domain.rules.RetroactiveMatch
+import com.kopilochka.app.domain.rules.TransactionRuleEngine
+import com.kopilochka.app.domain.rules.TransactionRuleInput
 import java.math.BigDecimal
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -29,6 +38,8 @@ class KopilochkaRepository @Inject constructor(
     private val parserRuleDao: ParserRuleDao,
     private val rawNotificationDao: RawNotificationDao,
     private val transactionDao: TransactionDao,
+    private val counterpartyDao: CounterpartyDao,
+    private val transactionRuleDao: TransactionRuleDao,
     private val transactionRunner: TransactionRunner,
     private val exchangeRateRepository: ExchangeRateRepository
 ) {
@@ -40,7 +51,12 @@ class KopilochkaRepository @Inject constructor(
     fun observeUnparsedCount() = rawNotificationDao.observeUnparsedCount()
     fun observeTransactions() = transactionDao.observeActive()
     fun observeTransactionsBetween(startMs: Long, endMs: Long) = transactionDao.observeBetween(startMs, endMs)
+    fun observeCounterparties() = counterpartyDao.observeActive()
+    fun observeTransactionRules() = transactionRuleDao.observeActive()
     fun observeRates() = exchangeRateRepository.ratesFlow
+
+    suspend fun getActiveTransactions() = transactionDao.getActive()
+    suspend fun getTransactionById(id: String) = transactionDao.getById(id)
 
     private fun balanceDelta(type: String, amount: BigDecimal): BigDecimal = when (type) {
         TransactionType.EXPENSE.name -> amount.negate()
@@ -60,7 +76,8 @@ class KopilochkaRepository @Inject constructor(
         timestamp: Long,
         rawNotificationId: String? = null,
         createAutoRulePattern: String? = null,
-        learnParserRule: ParserRuleEntity? = null
+        learnParserRule: ParserRuleEntity? = null,
+        counterpartyAccount: String? = null
     ): String {
         val now = System.currentTimeMillis()
         val upperCurrency = currency.uppercase()
@@ -77,6 +94,17 @@ class KopilochkaRepository @Inject constructor(
         }
 
         val id = existing?.id ?: UuidGenerator.newId(timestamp)
+        val normalizedCpAccount = MerchantCleaner.normalizeAccountNumber(counterpartyAccount)
+            ?: existing?.counterpartyAccount
+            ?: if (existing == null && rawNotificationId != null) {
+                MerchantCleaner.extractCounterpartyAccount(
+                    note = note,
+                    merchant = merchant,
+                    ownAccountNumber = accountDao.getById(accountId)?.accountNumber
+                )
+            } else {
+                null
+            }
         val entity = TransactionEntity(
             id = id,
             type = type.name,
@@ -99,6 +127,7 @@ class KopilochkaRepository @Inject constructor(
             linkedTransactionId = existing?.linkedTransactionId,
             suggestedLinkTransactionId = existing?.suggestedLinkTransactionId,
             rawNotificationId = existing?.rawNotificationId ?: rawNotificationId,
+            counterpartyAccount = normalizedCpAccount,
             createdAt = existing?.createdAt ?: now,
             updatedAt = now
         )
@@ -261,6 +290,8 @@ class KopilochkaRepository @Inject constructor(
         transactionRunner.runInTransaction {
             transactionDao.reassignCategory(categoryId, replacementId, now)
             categoryRuleDao.reassignCategory(categoryId, replacementId, now)
+            counterpartyDao.reassignCategory(categoryId, null, now)
+            transactionRuleDao.reassignCategory(categoryId, null, now)
             categoryDao.softDelete(categoryId, now)
         }
     }
@@ -279,6 +310,206 @@ class KopilochkaRepository @Inject constructor(
 
     suspend fun deleteParserRule(id: String) {
         parserRuleDao.softDelete(id, System.currentTimeMillis())
+    }
+
+    suspend fun upsertCounterparty(item: CounterpartyEntity): CounterpartyEntity {
+        val now = System.currentTimeMillis()
+        val normalizedAcc = MerchantCleaner.normalizeAccountNumber(item.accountNumber)
+        val normalizedKw = item.matchKeyword?.trim()?.takeIf { it.isNotEmpty() }
+        val sanitized = item.copy(
+            displayName = item.displayName.trim(),
+            accountNumber = normalizedAcc,
+            matchKeyword = normalizedKw,
+            defaultCategoryId = item.defaultCategoryId?.takeIf { it.isNotBlank() },
+            defaultType = item.defaultType?.takeIf { it.isNotBlank() },
+            note = item.note?.trim()?.takeIf { it.isNotEmpty() },
+            updatedAt = now
+        )
+        return transactionRunner.runInTransaction {
+            val existingByAcc = normalizedAcc?.let { counterpartyDao.getByAccountNumber(it) }
+            val toSave = if (existingByAcc != null && existingByAcc.id != sanitized.id) {
+                sanitized.copy(id = existingByAcc.id, createdAt = existingByAcc.createdAt)
+            } else {
+                sanitized
+            }
+            counterpartyDao.upsert(toSave)
+            toSave
+        }
+    }
+
+    suspend fun deleteCounterparty(id: String) {
+        counterpartyDao.softDelete(id, System.currentTimeMillis())
+    }
+
+    suspend fun upsertTransactionRule(rule: TransactionRuleEntity) {
+        val now = System.currentTimeMillis()
+        val sanitized = rule.copy(
+            name = rule.name.trim(),
+            textContains = rule.textContains?.trim()?.takeIf { it.isNotEmpty() },
+            counterpartyAccount = MerchantCleaner.normalizeAccountNumber(rule.counterpartyAccount),
+            sourceAccountId = rule.sourceAccountId?.takeIf { it.isNotBlank() },
+            matchType = rule.matchType?.takeIf { it.isNotBlank() },
+            currency = rule.currency?.trim()?.uppercase()?.takeIf { it.isNotEmpty() },
+            setMerchant = rule.setMerchant?.trim()?.takeIf { it.isNotEmpty() },
+            setCategoryId = rule.setCategoryId?.takeIf { it.isNotBlank() },
+            setType = rule.setType?.takeIf { it.isNotBlank() },
+            updatedAt = now
+        )
+        transactionRuleDao.upsert(sanitized)
+    }
+
+    suspend fun deleteTransactionRule(id: String) {
+        transactionRuleDao.softDelete(id, System.currentTimeMillis())
+    }
+
+    suspend fun applyRetroactiveMatches(matches: List<RetroactiveMatch>): Int {
+        if (matches.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        var affected = 0
+        transactionRunner.runInTransaction {
+            for (match in matches) {
+                if (match.willDelete) {
+                    val tx = transactionDao.getById(match.transaction.id) ?: continue
+                    if (softDeleteTransactionInternal(tx.id, now)) {
+                        tx.rawNotificationId?.let { rawId ->
+                            rawNotificationDao.updateStatus(
+                                id = rawId,
+                                status = RawNotificationStatus.IGNORED.name,
+                                transactionId = null,
+                                updatedAt = now
+                            )
+                        }
+                        affected++
+                    }
+                    continue
+                }
+
+                val tx = transactionDao.getById(match.transaction.id) ?: continue
+                val updated = tx.copy(
+                    merchant = match.newMerchant?.trim()?.takeIf { it.isNotEmpty() } ?: tx.merchant,
+                    categoryId = match.newCategoryId?.takeIf { it.isNotBlank() } ?: tx.categoryId,
+                    type = match.newType?.name ?: tx.type,
+                    updatedAt = now
+                )
+                if (updated.merchant == tx.merchant &&
+                    updated.categoryId == tx.categoryId &&
+                    updated.type == tx.type
+                ) {
+                    continue
+                }
+
+                if (updated.type != tx.type) {
+                    val account = accountDao.getById(tx.accountId)
+                    val shouldAdjustBalance = account != null &&
+                        account.trackBalance &&
+                        account.defaultCurrency.equals(tx.originalCurrency, true) &&
+                        (tx.source == TransactionSource.MANUAL.name ||
+                            (tx.type != TransactionType.TRANSFER.name && updated.type != TransactionType.TRANSFER.name))
+                    if (shouldAdjustBalance) {
+                        val oldDelta = balanceDelta(tx.type, tx.originalAmount)
+                        val newDelta = balanceDelta(updated.type, updated.originalAmount)
+                        val net = newDelta.subtract(oldDelta)
+                        if (net.compareTo(BigDecimal.ZERO) != 0) {
+                            accountDao.updateBalance(account.id, account.currentBalance.add(net), now)
+                        }
+                    }
+                }
+                transactionDao.upsert(updated)
+                affected++
+            }
+        }
+        return affected
+    }
+
+    suspend fun previewLegacyMerchantCleanup(): List<Pair<TransactionEntity, CleanedMerchantResult>> {
+        val txs = transactionDao.getActive().filter { it.source == TransactionSource.NOTIFICATION.name }
+        if (txs.isEmpty()) return emptyList()
+        val accountsById = accountDao.getActive().associateBy { it.id }
+        val counterparties = counterpartyDao.getActive()
+        val nonIgnoreRules = transactionRuleDao.getActiveEnabled().filter { !it.actionIgnore }
+        val results = mutableListOf<Pair<TransactionEntity, CleanedMerchantResult>>()
+
+        for (tx in txs) {
+            if (tx.note.isNullOrBlank() && tx.merchant.isNullOrBlank()) continue
+            val account = accountsById[tx.accountId]
+            val cleaned = MerchantCleaner.analyze(
+                rawNote = tx.note,
+                rawTitle = null,
+                rawText = tx.note,
+                ownAccountNumber = account?.accountNumber,
+                fallbackAccountName = account?.name ?: "Операция"
+            )
+            val txType = runCatching { TransactionType.valueOf(tx.type) }.getOrDefault(TransactionType.EXPENSE)
+            val ruleEval = TransactionRuleEngine.evaluate(
+                input = TransactionRuleInput(
+                    rawText = listOfNotNull(tx.merchant, tx.note).joinToString(" "),
+                    merchant = cleaned.merchant,
+                    note = tx.note,
+                    counterpartyAccount = tx.counterpartyAccount ?: cleaned.counterpartyAccount,
+                    accountCandidates = cleaned.allAccountCandidates,
+                    sourceAccountId = tx.accountId,
+                    type = txType,
+                    amount = tx.originalAmount,
+                    currency = tx.originalCurrency
+                ),
+                rules = nonIgnoreRules,
+                counterparties = counterparties
+            )
+            val targetMerchant = ruleEval.merchant ?: cleaned.merchant
+            val targetAccount = tx.counterpartyAccount ?: cleaned.counterpartyAccount
+            val changedMerchant = targetMerchant != tx.merchant &&
+                (cleaned.cleanKeyword != null || ruleEval.merchant != null || (tx.merchant != null && tx.merchant.contains(Regex("""\d{6,}"""))))
+            val changedAccount = tx.counterpartyAccount == null && targetAccount != null
+            if (changedMerchant || changedAccount) {
+                results += tx to cleaned.copy(
+                    merchant = if (changedMerchant) targetMerchant else (tx.merchant ?: targetMerchant),
+                    counterpartyAccount = targetAccount
+                )
+            }
+        }
+        return results
+    }
+
+    suspend fun applyLegacyMerchantCleanup(): Int {
+        val candidates = previewLegacyMerchantCleanup()
+        if (candidates.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        var updatedCount = 0
+        transactionRunner.runInTransaction {
+            val counterparties = counterpartyDao.getActive()
+            val nonIgnoreRules = transactionRuleDao.getActiveEnabled().filter { !it.actionIgnore }
+            for ((tx, cleaned) in candidates) {
+                val current = transactionDao.getById(tx.id) ?: continue
+                val txType = runCatching { TransactionType.valueOf(current.type) }.getOrDefault(TransactionType.EXPENSE)
+                val eval = TransactionRuleEngine.evaluate(
+                    input = TransactionRuleInput(
+                        rawText = listOfNotNull(current.merchant, current.note).joinToString(" "),
+                        merchant = cleaned.merchant,
+                        note = current.note,
+                        counterpartyAccount = cleaned.counterpartyAccount,
+                        accountCandidates = cleaned.allAccountCandidates,
+                        sourceAccountId = current.accountId,
+                        type = txType,
+                        amount = current.originalAmount,
+                        currency = current.originalCurrency
+                    ),
+                    rules = nonIgnoreRules,
+                    counterparties = counterparties
+                )
+                val nextCategoryId = eval.categoryId ?: current.categoryId
+                val updated = current.copy(
+                    merchant = cleaned.merchant,
+                    counterpartyAccount = current.counterpartyAccount ?: cleaned.counterpartyAccount,
+                    categoryId = nextCategoryId,
+                    updatedAt = now
+                )
+                if (updated != current) {
+                    transactionDao.upsert(updated)
+                    updatedCount++
+                }
+            }
+        }
+        return updatedCount
     }
 
     suspend fun ignoreRawNotification(

@@ -136,4 +136,55 @@ class BackupManagerTest {
         assertTrue(csv.contains("'=CMD|'/C calc'!A0"))
         assertTrue(csv.contains("'+SUM(A1:A2)"))
     }
+
+    @Test
+    fun `BackupPayload v3 preserves counterparties, transactionRules, counterpartyAccount, and feedTypeFilter`() {
+        val cp = com.kopilochka.app.data.local.entity.CounterpartyEntity(
+            id = "cp-1",
+            displayName = "Аренда",
+            accountNumber = "0562137304",
+            defaultCategoryId = DefaultIds.CAT_HOUSING,
+            createdAt = 100L,
+            updatedAt = 200L
+        )
+        val rule = com.kopilochka.app.data.local.entity.TransactionRuleEntity(
+            id = "tr-1",
+            name = "MoMo",
+            textContains = "MoMo",
+            minAmount = BigDecimal("10000"),
+            setCategoryId = DefaultIds.CAT_MOMO,
+            createdAt = 100L,
+            updatedAt = 200L
+        )
+        val prefs = com.kopilochka.app.data.preferences.UserPreferences(
+            feedTypeFilter = com.kopilochka.app.domain.model.TransactionType.EXPENSE
+        )
+        val payload = BackupPayload(
+            schemaVersion = 3,
+            appVersion = "1.3.0",
+            transactions = listOf(sampleTx("uuid-3", "150000", 200L).copy(counterpartyAccount = "0562137304")),
+            counterparties = listOf(cp),
+            transactionRules = listOf(rule),
+            preferences = prefs
+        )
+        val encoded = json.encodeToString(BackupPayload.serializer(), payload)
+        val decoded = json.decodeFromString(BackupPayload.serializer(), encoded)
+        assertEquals(3, decoded.schemaVersion)
+        assertEquals("0562137304", decoded.transactions.first().counterpartyAccount)
+        assertEquals(1, decoded.counterparties.size)
+        assertEquals("Аренда", decoded.counterparties.first().displayName)
+        assertEquals(1, decoded.transactionRules.size)
+        assertEquals(0, BigDecimal("10000").compareTo(decoded.transactionRules.first().minAmount!!))
+        assertEquals(com.kopilochka.app.domain.model.TransactionType.EXPENSE, decoded.preferences?.feedTypeFilter)
+    }
+
+    @Test
+    fun `BackupPayload v2 JSON decodes cleanly with default empty v3 lists`() {
+        val legacyJson = """{"schemaVersion":2,"exportedAt":1000,"appVersion":"1.2.0","transactions":[],"preferences":{"displayCurrency":"VND"}}"""
+        val decoded = json.decodeFromString(BackupPayload.serializer(), legacyJson)
+        assertEquals(2, decoded.schemaVersion)
+        assertTrue(decoded.counterparties.isEmpty())
+        assertTrue(decoded.transactionRules.isEmpty())
+        assertEquals(null, decoded.preferences?.feedTypeFilter)
+    }
 }

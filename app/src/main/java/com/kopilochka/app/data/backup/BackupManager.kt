@@ -7,10 +7,12 @@ import com.kopilochka.app.data.local.KopilochkaDatabase
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
 import com.kopilochka.app.data.local.entity.CategoryRuleEntity
+import com.kopilochka.app.data.local.entity.CounterpartyEntity
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
 import com.kopilochka.app.data.local.entity.ParserRuleEntity
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
 import com.kopilochka.app.data.local.entity.TransactionEntity
+import com.kopilochka.app.data.local.entity.TransactionRuleEntity
 import com.kopilochka.app.data.preferences.UserPreferences
 import com.kopilochka.app.data.preferences.UserPreferencesRepository
 import com.kopilochka.app.domain.currency.CurrencyConverter
@@ -36,9 +38,9 @@ enum class ImportMode {
 
 @Serializable
 data class BackupPayload(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val exportedAt: Long = System.currentTimeMillis(),
-    val appVersion: String = "1.2.0",
+    val appVersion: String = "1.3.0",
     val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
     val categoryRules: List<CategoryRuleEntity> = emptyList(),
@@ -46,6 +48,8 @@ data class BackupPayload(
     val transactions: List<TransactionEntity> = emptyList(),
     val rawNotifications: List<RawNotificationEntity> = emptyList(),
     val exchangeRates: List<ExchangeRateEntity> = emptyList(),
+    val counterparties: List<CounterpartyEntity> = emptyList(),
+    val transactionRules: List<TransactionRuleEntity> = emptyList(),
     val preferences: UserPreferences? = null
 )
 
@@ -55,7 +59,9 @@ data class ImportSummary(
     val categoryRulesCount: Int,
     val parserRulesCount: Int,
     val transactionsCount: Int,
-    val rawNotificationsCount: Int
+    val rawNotificationsCount: Int,
+    val counterpartiesCount: Int = 0,
+    val transactionRulesCount: Int = 0
 )
 
 object BackupMerger {
@@ -162,7 +168,7 @@ class BackupManager @Inject constructor(
     suspend fun buildPayload(): BackupPayload = withContext(Dispatchers.IO) {
         databaseSeeder.ensureSeeded()
         BackupPayload(
-            schemaVersion = 2,
+            schemaVersion = 3,
             exportedAt = System.currentTimeMillis(),
             appVersion = BuildConfig.VERSION_NAME,
             accounts = database.accountDao().getAllIncludingDeleted(),
@@ -172,6 +178,8 @@ class BackupManager @Inject constructor(
             transactions = database.transactionDao().getAllIncludingDeleted(),
             rawNotifications = database.rawNotificationDao().getAllIncludingDeleted(),
             exchangeRates = database.exchangeRateDao().getAll(),
+            counterparties = database.counterpartyDao().getAllIncludingDeleted(),
+            transactionRules = database.transactionRuleDao().getAllIncludingDeleted(),
             preferences = prefsRepo.current()
         )
     }
@@ -203,6 +211,8 @@ class BackupManager @Inject constructor(
                         database.rawNotificationDao().deleteAll()
                         database.categoryRuleDao().deleteAll()
                         database.parserRuleDao().deleteAll()
+                        database.counterpartyDao().deleteAll()
+                        database.transactionRuleDao().deleteAll()
                         database.categoryDao().deleteAll()
                         database.accountDao().deleteAll()
                         database.exchangeRateDao().deleteAll()
@@ -211,6 +221,8 @@ class BackupManager @Inject constructor(
                         database.categoryDao().upsertAll(payload.categories)
                         database.categoryRuleDao().upsertAll(payload.categoryRules)
                         database.parserRuleDao().upsertAll(payload.parserRules)
+                        database.counterpartyDao().upsertAll(payload.counterparties)
+                        database.transactionRuleDao().upsertAll(payload.transactionRules)
                         database.rawNotificationDao().upsertAll(payload.rawNotifications)
                         database.transactionDao().upsertAll(payload.transactions)
                         database.exchangeRateDao().upsertAll(payload.exchangeRates)
@@ -221,7 +233,9 @@ class BackupManager @Inject constructor(
                             categoryRulesCount = payload.categoryRules.size,
                             parserRulesCount = payload.parserRules.size,
                             transactionsCount = payload.transactions.size,
-                            rawNotificationsCount = payload.rawNotifications.size
+                            rawNotificationsCount = payload.rawNotifications.size,
+                            counterpartiesCount = payload.counterparties.size,
+                            transactionRulesCount = payload.transactionRules.size
                         )
                     }
 
@@ -250,6 +264,18 @@ class BackupManager @Inject constructor(
                             { it.id },
                             { it.updatedAt }
                         )
+                        val mergedCounterparties = BackupMerger.mergeByUpdatedAt(
+                            database.counterpartyDao().getAllIncludingDeleted(),
+                            payload.counterparties,
+                            { it.id },
+                            { it.updatedAt }
+                        )
+                        val mergedTxRules = BackupMerger.mergeByUpdatedAt(
+                            database.transactionRuleDao().getAllIncludingDeleted(),
+                            payload.transactionRules,
+                            { it.id },
+                            { it.updatedAt }
+                        )
                         val mergedRaw = BackupMerger.mergeByUpdatedAt(
                             database.rawNotificationDao().getAllIncludingDeleted(),
                             payload.rawNotifications,
@@ -273,6 +299,8 @@ class BackupManager @Inject constructor(
                         database.categoryDao().upsertAll(mergedCategories)
                         database.categoryRuleDao().upsertAll(mergedCatRules)
                         database.parserRuleDao().upsertAll(mergedParserRules)
+                        database.counterpartyDao().upsertAll(mergedCounterparties)
+                        database.transactionRuleDao().upsertAll(mergedTxRules)
                         database.rawNotificationDao().upsertAll(mergedRaw)
                         database.transactionDao().upsertAll(mergedTx)
                         database.exchangeRateDao().upsertAll(mergedRates)
@@ -283,7 +311,9 @@ class BackupManager @Inject constructor(
                             categoryRulesCount = mergedCatRules.size,
                             parserRulesCount = mergedParserRules.size,
                             transactionsCount = mergedTx.size,
-                            rawNotificationsCount = mergedRaw.size
+                            rawNotificationsCount = mergedRaw.size,
+                            counterpartiesCount = mergedCounterparties.size,
+                            transactionRulesCount = mergedTxRules.size
                         )
                     }
                 }

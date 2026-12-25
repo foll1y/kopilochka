@@ -2,25 +2,33 @@ package com.kopilochka.app.ui.feed
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.kopilochka.app.data.local.DefaultIds
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
+import com.kopilochka.app.data.local.entity.CounterpartyEntity
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
 import com.kopilochka.app.data.local.entity.TransactionEntity
+import com.kopilochka.app.data.local.entity.TransactionRuleEntity
 import com.kopilochka.app.data.preferences.UserPreferences
 import com.kopilochka.app.data.preferences.UserPreferencesRepository
 import com.kopilochka.app.data.repository.ExchangeRateRepository
 import com.kopilochka.app.data.repository.KopilochkaRepository
 import com.kopilochka.app.domain.currency.ConvertedAmounts
 import com.kopilochka.app.domain.currency.CurrencyConverter
+import com.kopilochka.app.domain.merchant.MerchantCleaner
 import com.kopilochka.app.domain.model.DisplayCurrency
 import com.kopilochka.app.domain.model.RateCalculationMode
 import com.kopilochka.app.domain.model.TransactionType
+import com.kopilochka.app.domain.model.UuidGenerator
+import com.kopilochka.app.domain.rules.RetroactiveMatch
+import com.kopilochka.app.domain.rules.TransactionRuleEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -54,6 +62,18 @@ data class TransferSuggestionUi(
     val pairedAccountName: String
 )
 
+data class PostEditRuleSuggestion(
+    val editedTxId: String,
+    val sourceAccountId: String,
+    val counterpartyAccount: String?,
+    val suggestedKeyword: String?,
+    val useAccountMatch: Boolean,
+    val newMerchant: String?,
+    val newCategoryId: String?,
+    val newType: TransactionType?,
+    val matchingPast: List<RetroactiveMatch>
+)
+
 data class FeedUiState(
     val selectedMonth: YearMonth = YearMonth.now(),
     val displayCurrency: DisplayCurrency = DisplayCurrency.VND,
@@ -75,9 +95,12 @@ data class FeedUiState(
     val trackedAccounts: List<AccountEntity> = emptyList(),
     val allAccounts: List<AccountEntity> = emptyList(),
     val allCategories: List<CategoryEntity> = emptyList(),
+    val counterparties: List<CounterpartyEntity> = emptyList(),
     val groupedTransactions: Map<LocalDate, List<TransactionUiItem>> = emptyMap(),
     val dayExpenseTotals: Map<LocalDate, BigDecimal> = emptyMap(),
-    val transferSuggestions: List<TransferSuggestionUi> = emptyList()
+    val dayFilteredTotals: Map<LocalDate, BigDecimal> = emptyMap(),
+    val transferSuggestions: List<TransferSuggestionUi> = emptyList(),
+    val pendingRuleSuggestion: PostEditRuleSuggestion? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -93,18 +116,23 @@ class FeedViewModel @Inject constructor(
     private val searchState = MutableStateFlow(SearchFilterState())
     private val isRefreshing = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val pendingRuleSuggestion = MutableStateFlow<PostEditRuleSuggestion?>(null)
+    private val _editorTransactions = MutableStateFlow<List<TransactionEntity>>(emptyList())
+    val editorTransactions: StateFlow<List<TransactionEntity>> = _editorTransactions.asStateFlow()
+
+    private var cachedSuggestionTxs: List<TransactionEntity> = emptyList()
 
     private data class SearchFilterState(
         val open: Boolean = false,
         val query: String = "",
-        val accountId: String? = null,
-        val type: TransactionType? = null
+        val accountId: String? = null
     )
 
     private data class FeedDataBundle(
         val transactions: List<TransactionEntity>,
         val accounts: List<AccountEntity>,
         val categories: List<CategoryEntity>,
+        val counterparties: List<CounterpartyEntity>,
         val rates: Map<String, ExchangeRateEntity>,
         val prefs: UserPreferences
     )
@@ -116,14 +144,44 @@ class FeedViewModel @Inject constructor(
         repository.observeTransactionsBetween(startMs, endMs)
     }
 
-    private val dataFlow = combine(
-        monthTransactionsFlow,
+    private val metaFlow = combine(
         repository.observeAccounts(),
         repository.observeCategories(),
+        repository.observeCounterparties(),
         repository.observeRates(),
         prefsRepo.preferences
-    ) { txs, accounts, categories, rates, prefs ->
-        FeedDataBundle(txs, accounts, categories, rates.associateBy { it.currencyCode.uppercase() }, prefs)
+    ) { accounts, categories, counterparties, rates, prefs ->
+        MetaBundle(accounts, categories, counterparties, rates.associateBy { it.currencyCode.uppercase() }, prefs)
+    }
+
+    private data class MetaBundle(
+        val accounts: List<AccountEntity>,
+        val categories: List<CategoryEntity>,
+        val counterparties: List<CounterpartyEntity>,
+        val rates: Map<String, ExchangeRateEntity>,
+        val prefs: UserPreferences
+    )
+
+    private val dataFlow = combine(
+        monthTransactionsFlow,
+        metaFlow
+    ) { txs, meta ->
+        FeedDataBundle(
+            transactions = txs,
+            accounts = meta.accounts,
+            categories = meta.categories,
+            counterparties = meta.counterparties,
+            rates = meta.rates,
+            prefs = meta.prefs
+        )
+    }
+
+    private val transientUiFlow = combine(
+        isRefreshing,
+        statusMessage,
+        pendingRuleSuggestion
+    ) { refreshing, message, suggestion ->
+        Triple(refreshing, message, suggestion)
     }
 
     val uiState: StateFlow<FeedUiState> = combine(
@@ -131,12 +189,13 @@ class FeedViewModel @Inject constructor(
         selectedMonth,
         heroMetric,
         searchState,
-        combine(isRefreshing, statusMessage) { r, m -> r to m }
-    ) { bundle, month, metric, filter, (refreshing, message) ->
+        transientUiFlow
+    ) { bundle, month, metric, filter, (refreshing, message, suggestion) ->
         val zone = ZoneId.systemDefault()
         val accountsById = bundle.accounts.associateBy { it.id }
         val categoriesById = bundle.categories.associateBy { it.id }
         val txsById = bundle.transactions.associateBy { it.id }
+        val activeTypeFilter = bundle.prefs.feedTypeFilter
 
         val monthTxs = bundle.transactions.filter { tx ->
             val ym = YearMonth.from(Instant.ofEpochMilli(tx.timestamp).atZone(zone))
@@ -165,7 +224,7 @@ class FeedViewModel @Inject constructor(
         val query = filter.query.trim().lowercase()
         val visibleItems = allMonthItems.filter { item ->
             val matchesAccount = filter.accountId == null || item.entity.accountId == filter.accountId
-            val matchesType = filter.type == null || item.entity.type == filter.type.name
+            val matchesType = activeTypeFilter == null || item.entity.type == activeTypeFilter.name
             val matchesQuery = query.isEmpty() ||
                 item.entity.merchant.orEmpty().lowercase().contains(query) ||
                 item.entity.note.orEmpty().lowercase().contains(query) ||
@@ -180,6 +239,12 @@ class FeedViewModel @Inject constructor(
 
         val dayExpenses = grouped.mapValues { (_, list) ->
             list.filter { it.entity.type == TransactionType.EXPENSE.name }
+                .fold(BigDecimal.ZERO) { acc, it -> acc.add(it.converted.get(bundle.prefs.displayCurrency)) }
+        }
+
+        val dayTargetType = activeTypeFilter ?: TransactionType.EXPENSE
+        val dayFiltered = grouped.mapValues { (_, list) ->
+            list.filter { it.entity.type == dayTargetType.name }
                 .fold(BigDecimal.ZERO) { acc, it -> acc.add(it.converted.get(bundle.prefs.displayCurrency)) }
         }
 
@@ -211,7 +276,7 @@ class FeedViewModel @Inject constructor(
             searchOpen = filter.open,
             searchQuery = filter.query,
             filterAccountId = filter.accountId,
-            filterType = filter.type,
+            filterType = activeTypeFilter,
             monthlyIncome = income,
             monthlyExpense = expense,
             usdtToVnd = vndRate?.unitsPerUsdt ?: BigDecimal("26300"),
@@ -224,9 +289,12 @@ class FeedViewModel @Inject constructor(
             trackedAccounts = bundle.accounts.filter { it.trackBalance && it.isEnabled },
             allAccounts = bundle.accounts,
             allCategories = bundle.categories,
+            counterparties = bundle.counterparties,
             groupedTransactions = grouped,
             dayExpenseTotals = dayExpenses,
-            transferSuggestions = suggestions
+            dayFilteredTotals = dayFiltered,
+            transferSuggestions = suggestions,
+            pendingRuleSuggestion = suggestion
         )
     }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
@@ -268,7 +336,13 @@ class FeedViewModel @Inject constructor(
     }
 
     fun setFilterType(type: TransactionType?) {
-        searchState.value = searchState.value.copy(type = type)
+        viewModelScope.launch { prefsRepo.setFeedTypeFilter(type) }
+    }
+
+    fun loadEditorTransactions() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _editorTransactions.value = repository.getActiveTransactions()
+        }
     }
 
     fun refreshRates() {
@@ -303,6 +377,9 @@ class FeedViewModel @Inject constructor(
         autoRulePattern: String?
     ) {
         viewModelScope.launch {
+            val before = existingId?.let { repository.getTransactionById(it) }
+            val cleanMerchant = merchant?.trim()?.takeIf { it.isNotEmpty() }
+
             repository.saveTransaction(
                 existingId = existingId,
                 type = type,
@@ -311,14 +388,234 @@ class FeedViewModel @Inject constructor(
                 accountId = accountId,
                 categoryId = categoryId,
                 note = note,
-                merchant = merchant,
+                merchant = cleanMerchant,
                 timestamp = timestamp,
                 rawNotificationId = rawNotificationId,
                 createAutoRulePattern = autoRulePattern
             )
-            if (autoRulePattern != null) {
+
+            if (before != null) {
+                val changedMerchant = cleanMerchant != null && cleanMerchant != before.merchant
+                val changedCategory = categoryId != before.categoryId && categoryId != DefaultIds.CAT_UNCATEGORIZED
+                val changedType = type.name != before.type
+
+                if (changedMerchant || changedCategory || changedType) {
+                    val account = uiState.value.allAccounts.firstOrNull { it.id == accountId }
+                    val cpAccount = before.counterpartyAccount
+                        ?: MerchantCleaner.extractCounterpartyAccount(before.note, before.merchant, account?.accountNumber)
+                    val keyword = MerchantCleaner.suggestMatchKeyword(before.merchant, before.note, account?.name)
+
+                    if (cpAccount != null || keyword != null) {
+                        val allTxs = repository.getActiveTransactions()
+                        cachedSuggestionTxs = allTxs
+                        val useAccount = cpAccount != null
+                        val newMerchant = if (changedMerchant) cleanMerchant else null
+                        val newCategoryId = if (changedCategory) categoryId else null
+                        val newType = if (changedType) type else null
+                        val matches = computeSuggestionMatches(
+                            editedTxId = before.id,
+                            counterpartyAccount = cpAccount,
+                            keyword = keyword,
+                            useAccountMatch = useAccount,
+                            newMerchant = newMerchant,
+                            newCategoryId = newCategoryId,
+                            newType = newType,
+                            transactions = allTxs
+                        )
+                        pendingRuleSuggestion.value = PostEditRuleSuggestion(
+                            editedTxId = before.id,
+                            sourceAccountId = accountId,
+                            counterpartyAccount = cpAccount,
+                            suggestedKeyword = keyword,
+                            useAccountMatch = useAccount,
+                            newMerchant = newMerchant,
+                            newCategoryId = newCategoryId,
+                            newType = newType,
+                            matchingPast = matches
+                        )
+                    }
+                }
+            } else if (autoRulePattern != null) {
                 statusMessage.value = "Операция сохранена и создано автоправило «$autoRulePattern»"
             }
+        }
+    }
+
+    fun updateRuleSuggestionCondition(useAccountMatch: Boolean, keyword: String) {
+        val current = pendingRuleSuggestion.value ?: return
+        val effectiveUseAccount = useAccountMatch && !current.counterpartyAccount.isNullOrBlank()
+        val matches = computeSuggestionMatches(
+            editedTxId = current.editedTxId,
+            counterpartyAccount = current.counterpartyAccount,
+            keyword = keyword.trim().ifEmpty { null },
+            useAccountMatch = effectiveUseAccount,
+            newMerchant = current.newMerchant,
+            newCategoryId = current.newCategoryId,
+            newType = current.newType,
+            transactions = cachedSuggestionTxs
+        )
+        pendingRuleSuggestion.value = current.copy(
+            useAccountMatch = effectiveUseAccount,
+            suggestedKeyword = keyword,
+            matchingPast = matches
+        )
+    }
+
+    fun dismissRuleSuggestion() {
+        pendingRuleSuggestion.value = null
+        cachedSuggestionTxs = emptyList()
+    }
+
+    fun confirmRuleSuggestion(applyToPast: Boolean) {
+        val s = pendingRuleSuggestion.value ?: return
+        pendingRuleSuggestion.value = null
+        val txsToApply = if (applyToPast) s.matchingPast else emptyList()
+        cachedSuggestionTxs = emptyList()
+
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            if (s.useAccountMatch && !s.counterpartyAccount.isNullOrBlank()) {
+                val normAcc = MerchantCleaner.normalizeAccountNumber(s.counterpartyAccount)
+                val existingCp = normAcc?.let { acc ->
+                    uiState.value.counterparties.firstOrNull {
+                        MerchantCleaner.normalizeAccountNumber(it.accountNumber) == acc
+                    }
+                }
+                val displayName = s.newMerchant
+                    ?: existingCp?.displayName
+                    ?: s.suggestedKeyword?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "Счёт …${s.counterpartyAccount.takeLast(4)}"
+                repository.upsertCounterparty(
+                    CounterpartyEntity(
+                        id = existingCp?.id ?: UuidGenerator.newId(now),
+                        displayName = displayName,
+                        accountNumber = s.counterpartyAccount,
+                        matchKeyword = existingCp?.matchKeyword,
+                        defaultCategoryId = s.newCategoryId ?: existingCp?.defaultCategoryId,
+                        defaultType = s.newType?.name ?: existingCp?.defaultType,
+                        note = existingCp?.note,
+                        createdAt = existingCp?.createdAt ?: now,
+                        updatedAt = now
+                    )
+                )
+            } else {
+                val kw = s.suggestedKeyword?.trim()?.takeIf { it.length >= 2 } ?: return@launch
+                val draft = TransactionRuleEntity(
+                    id = UuidGenerator.newId(now),
+                    name = "",
+                    textContains = kw,
+                    setMerchant = s.newMerchant,
+                    setCategoryId = s.newCategoryId,
+                    setType = s.newType?.name,
+                    priority = 30,
+                    isEnabled = true,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                val autoName = TransactionRuleEngine.generateRuleName(
+                    rule = draft,
+                    accountsById = uiState.value.allAccounts.associateBy { it.id },
+                    categoriesById = uiState.value.allCategories.associateBy { it.id }
+                )
+                repository.upsertTransactionRule(draft.copy(name = autoName))
+            }
+
+            val updatedCount = if (txsToApply.isNotEmpty()) {
+                repository.applyRetroactiveMatches(txsToApply)
+            } else {
+                0
+            }
+            statusMessage.value = if (updatedCount > 0) {
+                "Правило сохранено, обновлено операций: $updatedCount"
+            } else {
+                "Правило сохранено для будущих пушей"
+            }
+        }
+    }
+
+    fun saveCounterpartyFromEditor(
+        existing: CounterpartyEntity?,
+        displayName: String,
+        accountNumber: String?,
+        matchKeyword: String?,
+        defaultCategoryId: String?,
+        defaultType: String?,
+        note: String?,
+        applyToPast: Boolean,
+        matches: List<RetroactiveMatch>
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val entity = existing?.copy(
+                displayName = displayName,
+                accountNumber = accountNumber,
+                matchKeyword = matchKeyword,
+                defaultCategoryId = defaultCategoryId,
+                defaultType = defaultType,
+                note = note,
+                updatedAt = now
+            ) ?: CounterpartyEntity(
+                id = UuidGenerator.newId(now),
+                displayName = displayName,
+                accountNumber = accountNumber,
+                matchKeyword = matchKeyword,
+                defaultCategoryId = defaultCategoryId,
+                defaultType = defaultType,
+                note = note,
+                createdAt = now,
+                updatedAt = now
+            )
+            repository.upsertCounterparty(entity)
+            val updatedCount = if (applyToPast && matches.isNotEmpty()) {
+                repository.applyRetroactiveMatches(matches)
+            } else {
+                0
+            }
+            _editorTransactions.value = repository.getActiveTransactions()
+            statusMessage.value = if (updatedCount > 0) {
+                "Контрагент «$displayName» сохранён, обновлено операций: $updatedCount"
+            } else {
+                "Контрагент «$displayName» сохранён"
+            }
+        }
+    }
+
+    private fun computeSuggestionMatches(
+        editedTxId: String,
+        counterpartyAccount: String?,
+        keyword: String?,
+        useAccountMatch: Boolean,
+        newMerchant: String?,
+        newCategoryId: String?,
+        newType: TransactionType?,
+        transactions: List<TransactionEntity>
+    ): List<RetroactiveMatch> {
+        val now = System.currentTimeMillis()
+        return if (useAccountMatch && !counterpartyAccount.isNullOrBlank()) {
+            val draftCp = CounterpartyEntity(
+                id = "draft",
+                displayName = newMerchant.orEmpty(),
+                accountNumber = counterpartyAccount,
+                defaultCategoryId = newCategoryId,
+                defaultType = newType?.name,
+                createdAt = now,
+                updatedAt = now
+            )
+            TransactionRuleEngine.findRetroactiveMatchesForCounterparty(draftCp, transactions, excludeTxId = editedTxId)
+        } else if (!keyword.isNullOrBlank() && keyword.trim().length >= 2) {
+            val draftRule = TransactionRuleEntity(
+                id = "draft",
+                name = "draft",
+                textContains = keyword.trim(),
+                setMerchant = newMerchant,
+                setCategoryId = newCategoryId,
+                setType = newType?.name,
+                createdAt = now,
+                updatedAt = now
+            )
+            TransactionRuleEngine.findRetroactiveMatchesForRule(draftRule, transactions, excludeTxId = editedTxId)
+        } else {
+            emptyList()
         }
     }
 

@@ -18,6 +18,7 @@ import com.kopilochka.app.domain.model.BigDecimalSerializer
 import com.kopilochka.app.domain.model.DisplayCurrency
 import com.kopilochka.app.domain.model.FiatRateSource
 import com.kopilochka.app.domain.model.RateCalculationMode
+import com.kopilochka.app.domain.model.TransactionType
 import com.kopilochka.app.domain.model.UsdtUsdMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -48,7 +49,8 @@ data class UserPreferences(
     val extraTrackedPackages: Set<String> = emptySet(),
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val accentPreset: AccentPreset = AccentPreset.EMERALD,
-    val useDynamicColor: Boolean = false
+    val useDynamicColor: Boolean = false,
+    val feedTypeFilter: TransactionType? = null
 )
 
 interface UserPreferencesSource {
@@ -74,6 +76,7 @@ class UserPreferencesRepository @Inject constructor(
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_PRESET = stringPreferencesKey("accent_preset")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
+        val FEED_TYPE_FILTER = stringPreferencesKey("feed_type_filter")
     }
 
     val preferences: Flow<UserPreferences> = context.userPreferencesDataStore.data.map { prefs ->
@@ -109,7 +112,10 @@ class UserPreferencesRepository @Inject constructor(
             accentPreset = prefs[Keys.ACCENT_PRESET]?.let {
                 runCatching { AccentPreset.valueOf(it) }.getOrNull()
             } ?: AccentPreset.EMERALD,
-            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false
+            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
+            feedTypeFilter = prefs[Keys.FEED_TYPE_FILTER]?.let {
+                runCatching { TransactionType.valueOf(it) }.getOrNull()
+            }
         )
     }
 
@@ -131,6 +137,11 @@ class UserPreferencesRepository @Inject constructor(
             it[Keys.THEME_MODE] = prefs.themeMode.name
             it[Keys.ACCENT_PRESET] = prefs.accentPreset.name
             it[Keys.USE_DYNAMIC_COLOR] = prefs.useDynamicColor
+            if (prefs.feedTypeFilter != null) {
+                it[Keys.FEED_TYPE_FILTER] = prefs.feedTypeFilter.name
+            } else {
+                it.remove(Keys.FEED_TYPE_FILTER)
+            }
         }
     }
 
@@ -191,5 +202,15 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setUseDynamicColor(enabled: Boolean) {
         context.userPreferencesDataStore.edit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setFeedTypeFilter(type: TransactionType?) {
+        context.userPreferencesDataStore.edit {
+            if (type != null) {
+                it[Keys.FEED_TYPE_FILTER] = type.name
+            } else {
+                it.remove(Keys.FEED_TYPE_FILTER)
+            }
+        }
     }
 }

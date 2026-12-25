@@ -7,10 +7,12 @@ import androidx.room.Query
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
 import com.kopilochka.app.data.local.entity.CategoryRuleEntity
+import com.kopilochka.app.data.local.entity.CounterpartyEntity
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
 import com.kopilochka.app.data.local.entity.ParserRuleEntity
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
 import com.kopilochka.app.data.local.entity.TransactionEntity
+import com.kopilochka.app.data.local.entity.TransactionRuleEntity
 import kotlinx.coroutines.flow.Flow
 import java.math.BigDecimal
 
@@ -181,6 +183,9 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE deletedAt IS NULL ORDER BY timestamp DESC, createdAt DESC")
     fun observeActive(): Flow<List<TransactionEntity>>
 
+    @Query("SELECT * FROM transactions WHERE deletedAt IS NULL ORDER BY timestamp DESC, createdAt DESC")
+    suspend fun getActive(): List<TransactionEntity>
+
     @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND timestamp BETWEEN :startMs AND :endMs ORDER BY timestamp DESC")
     fun observeBetween(startMs: Long, endMs: Long): Flow<List<TransactionEntity>>
 
@@ -233,6 +238,63 @@ interface TransactionDao {
     suspend fun softDeleteByRawNotificationId(rawId: String, deletedAt: Long): Int
 
     @Query("DELETE FROM transactions")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface CounterpartyDao {
+    @Query("SELECT * FROM counterparties WHERE deletedAt IS NULL ORDER BY displayName ASC")
+    fun observeActive(): Flow<List<CounterpartyEntity>>
+
+    @Query("SELECT * FROM counterparties WHERE deletedAt IS NULL ORDER BY displayName ASC")
+    suspend fun getActive(): List<CounterpartyEntity>
+
+    @Query("SELECT * FROM counterparties WHERE accountNumber = :accountNumber AND deletedAt IS NULL LIMIT 1")
+    suspend fun getByAccountNumber(accountNumber: String): CounterpartyEntity?
+
+    @Query("SELECT * FROM counterparties")
+    suspend fun getAllIncludingDeleted(): List<CounterpartyEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: CounterpartyEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<CounterpartyEntity>)
+
+    @Query("UPDATE counterparties SET deletedAt = :deletedAt, updatedAt = :deletedAt WHERE id = :id")
+    suspend fun softDelete(id: String, deletedAt: Long)
+
+    @Query("UPDATE counterparties SET defaultCategoryId = :newCategoryId, updatedAt = :updatedAt WHERE defaultCategoryId = :oldCategoryId AND deletedAt IS NULL")
+    suspend fun reassignCategory(oldCategoryId: String, newCategoryId: String?, updatedAt: Long)
+
+    @Query("DELETE FROM counterparties")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface TransactionRuleDao {
+    @Query("SELECT * FROM transaction_rules WHERE deletedAt IS NULL ORDER BY priority ASC, name ASC")
+    fun observeActive(): Flow<List<TransactionRuleEntity>>
+
+    @Query("SELECT * FROM transaction_rules WHERE deletedAt IS NULL AND isEnabled = 1 ORDER BY priority ASC")
+    suspend fun getActiveEnabled(): List<TransactionRuleEntity>
+
+    @Query("SELECT * FROM transaction_rules")
+    suspend fun getAllIncludingDeleted(): List<TransactionRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: TransactionRuleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(rules: List<TransactionRuleEntity>)
+
+    @Query("UPDATE transaction_rules SET deletedAt = :deletedAt, updatedAt = :deletedAt WHERE id = :id")
+    suspend fun softDelete(id: String, deletedAt: Long)
+
+    @Query("UPDATE transaction_rules SET setCategoryId = :newCategoryId, updatedAt = :updatedAt WHERE setCategoryId = :oldCategoryId AND deletedAt IS NULL")
+    suspend fun reassignCategory(oldCategoryId: String, newCategoryId: String?, updatedAt: Long)
+
+    @Query("DELETE FROM transaction_rules")
     suspend fun deleteAll()
 }
 

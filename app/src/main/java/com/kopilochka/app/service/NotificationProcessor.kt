@@ -5,14 +5,16 @@ import com.kopilochka.app.data.local.SeedEnsure
 import com.kopilochka.app.data.local.TransactionRunner
 import com.kopilochka.app.data.local.dao.AccountDao
 import com.kopilochka.app.data.local.dao.CategoryRuleDao
+import com.kopilochka.app.data.local.dao.CounterpartyDao
 import com.kopilochka.app.data.local.dao.ParserRuleDao
 import com.kopilochka.app.data.local.dao.RawNotificationDao
 import com.kopilochka.app.data.local.dao.TransactionDao
-import com.kopilochka.app.data.local.entity.AccountEntity
+import com.kopilochka.app.data.local.dao.TransactionRuleDao
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
 import com.kopilochka.app.data.local.entity.TransactionEntity
 import com.kopilochka.app.data.repository.ExchangeRateRepository
 import com.kopilochka.app.domain.category.CategoryAutoMatcher
+import com.kopilochka.app.domain.merchant.MerchantCleaner
 import com.kopilochka.app.domain.model.AccountSourceType
 import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.domain.model.TransactionSource
@@ -22,6 +24,8 @@ import com.kopilochka.app.domain.parser.KnownPackages
 import com.kopilochka.app.domain.parser.NotificationParserEngine
 import com.kopilochka.app.domain.parser.ParseResult
 import com.kopilochka.app.domain.parser.SmartFinancialHeuristicParser
+import com.kopilochka.app.domain.rules.TransactionRuleEngine
+import com.kopilochka.app.domain.rules.TransactionRuleInput
 import com.kopilochka.app.domain.transfer.P2pTransferDetector
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,6 +58,8 @@ class NotificationProcessor @Inject constructor(
     private val parserRuleDao: ParserRuleDao,
     private val rawNotificationDao: RawNotificationDao,
     private val transactionDao: TransactionDao,
+    private val counterpartyDao: CounterpartyDao,
+    private val transactionRuleDao: TransactionRuleDao,
     private val exchangeRateRepository: ExchangeRateRepository
 ) {
     private val parserEngine = NotificationParserEngine()
@@ -355,6 +361,55 @@ class NotificationProcessor @Inject constructor(
                     val sourceType = runCatching { AccountSourceType.valueOf(account.sourceType) }
                         .getOrDefault(AccountSourceType.BANK)
 
+                    val noteText = parseResult.note ?: raw.title.ifBlank { raw.text }.take(140)
+                    val cleaned = MerchantCleaner.analyze(
+                        rawNote = parseResult.note,
+                        rawTitle = raw.title,
+                        rawText = raw.text,
+                        ownAccountNumber = parseResult.accountNumber ?: account.accountNumber,
+                        fallbackAccountName = account.name
+                    )
+                    val counterparties = counterpartyDao.getActive()
+                    val txRules = transactionRuleDao.getActiveEnabled()
+                    val ruleInput = TransactionRuleInput(
+                        rawText = listOfNotNull(raw.title, raw.text).joinToString(" "),
+                        merchant = cleaned.merchant,
+                        note = noteText,
+                        counterpartyAccount = cleaned.counterpartyAccount,
+                        accountCandidates = cleaned.allAccountCandidates,
+                        sourceAccountId = account.id,
+                        type = parseResult.type,
+                        amount = parseResult.amount,
+                        currency = parseResult.currency
+                    )
+                    val ruleEval = TransactionRuleEngine.evaluate(
+                        input = ruleInput,
+                        rules = txRules,
+                        counterparties = counterparties
+                    )
+
+                    if (ruleEval.ignoredByRuleId != null) {
+                        rawNotificationDao.upsert(
+                            raw.copy(
+                                status = RawNotificationStatus.IGNORED.name,
+                                matchedRuleId = ruleEval.ignoredByRuleId,
+                                suggestedType = null,
+                                suggestedAmount = null,
+                                suggestedCurrency = null,
+                                updatedAt = now
+                            )
+                        )
+                        return@runInTransaction ProcessingOutcome(
+                            status = RawNotificationStatus.IGNORED,
+                            rawNotificationId = raw.id,
+                            matchedRuleName = ruleEval.ignoredByRuleName,
+                            message = "Игнорировано: ${ruleEval.ignoredByRuleName ?: "правило операций"}"
+                        )
+                    }
+
+                    val finalType = ruleEval.type ?: parseResult.type
+                    val finalMerchant = ruleEval.merchant ?: cleaned.merchant
+
                     val latestAccountTxTs = transactionDao.getLatestTimestampForAccount(account.id)
                     val isNewestForAccount = latestAccountTxTs == null || txTimestamp >= latestAccountTxTs
 
@@ -378,7 +433,7 @@ class NotificationProcessor @Inject constructor(
                         parseResult.currency.equals(account.defaultCurrency, ignoreCase = true) &&
                         !isReparse
                     ) {
-                        val newBalance = when (parseResult.type) {
+                        val newBalance = when (finalType) {
                             TransactionType.EXPENSE -> account.currentBalance.subtract(parseResult.amount)
                             TransactionType.INCOME -> account.currentBalance.add(parseResult.amount)
                             TransactionType.TRANSFER -> account.currentBalance
@@ -386,20 +441,24 @@ class NotificationProcessor @Inject constructor(
                         accountDao.updateBalance(account.id, newBalance, now)
                     }
 
-                    // Auto-categorize
+                    // Auto-categorize (counterparty/rule override takes precedence over keyword matcher)
                     val categoryRules = categoryRuleDao.getActiveEnabled()
                     val categorySearchText = listOfNotNull(parseResult.note, raw.title, raw.text).joinToString(" ")
-                    val categoryId = categoryMatcher.matchCategoryId(
-                        text = categorySearchText,
-                        rules = categoryRules,
-                        accountSourceType = sourceType,
-                        transactionType = parseResult.type
-                    )
+                    val categoryId = ruleEval.categoryId ?: if (finalType == TransactionType.TRANSFER) {
+                        DefaultIds.CAT_TRANSFER
+                    } else {
+                        categoryMatcher.matchCategoryId(
+                            text = categorySearchText,
+                            rules = categoryRules,
+                            accountSourceType = sourceType,
+                            transactionType = finalType
+                        )
+                    }
 
                     val txId = UuidGenerator.newId(txTimestamp)
                     val tx = TransactionEntity(
                         id = txId,
-                        type = parseResult.type.name,
+                        type = finalType.name,
                         originalAmount = parseResult.amount,
                         originalCurrency = parseResult.currency,
                         rateToUsdt = snapshot.rateToUsdt,
@@ -408,11 +467,12 @@ class NotificationProcessor @Inject constructor(
                         usdtToVnd = snapshot.usdtToVnd,
                         accountId = account.id,
                         categoryId = categoryId,
-                        merchant = extractMerchant(parseResult.note, account),
-                        note = parseResult.note ?: raw.title.ifBlank { raw.text }.take(140),
+                        merchant = finalMerchant,
+                        note = noteText,
                         timestamp = txTimestamp,
                         source = TransactionSource.NOTIFICATION.name,
                         rawNotificationId = raw.id,
+                        counterpartyAccount = cleaned.counterpartyAccount,
                         createdAt = now,
                         updatedAt = now
                     )
@@ -462,13 +522,6 @@ class NotificationProcessor @Inject constructor(
                 }
             }
         }
-    }
-
-    private fun extractMerchant(note: String?, account: AccountEntity): String {
-        if (!note.isNullOrBlank()) {
-            return note.trim().take(48)
-        }
-        return account.name
     }
 
     private fun computeHash(packageName: String, title: String, text: String): String {

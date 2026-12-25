@@ -67,10 +67,12 @@ import com.kopilochka.app.ui.components.TransactionEditorSheet
 import com.kopilochka.app.ui.feed.FeedScreen
 import com.kopilochka.app.ui.inbox.InboxScreen
 import com.kopilochka.app.ui.settings.CategoriesScreen
+import com.kopilochka.app.ui.settings.CounterpartiesScreen
 import com.kopilochka.app.ui.settings.ParserRulesScreen
 import com.kopilochka.app.ui.settings.RatesSettingsScreen
 import com.kopilochka.app.ui.settings.SettingsScreen
 import com.kopilochka.app.ui.settings.TrackedAppsScreen
+import com.kopilochka.app.ui.settings.TransactionRulesScreen
 import com.kopilochka.app.ui.theme.KopilochkaTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -268,20 +270,50 @@ fun KopilochkaNavHost(
                     onOpenParserRule = { pkg, sample ->
                         val encPkg = Uri.encode(pkg)
                         val encSample = Uri.encode(sample)
-                        navController.navigate("parser_rules?pkg=$encPkg&sample=$encSample")
+                        navController.navigate("transaction_rules?pkg=$encPkg&sample=$encSample")
                     }
                 )
             }
             composable(TopTab.SETTINGS.route) {
                 SettingsScreen(
                     onOpenTrackedApps = { navController.navigate("tracked_apps") },
+                    onOpenCounterparties = { navController.navigate("counterparties") },
+                    onOpenTransactionRules = { navController.navigate("transaction_rules") },
                     onOpenCategories = { navController.navigate("categories") },
-                    onOpenParserRules = { navController.navigate("parser_rules") },
                     onOpenRates = { navController.navigate("rates_settings") }
                 )
             }
             composable("tracked_apps") {
                 TrackedAppsScreen(onBack = { navController.popBackStack() })
+            }
+            composable("counterparties") {
+                CounterpartiesScreen(onBack = { navController.popBackStack() })
+            }
+            composable(
+                route = "transaction_rules?pkg={pkg}&sample={sample}",
+                arguments = listOf(
+                    navArgument("pkg") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                    navArgument("sample") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    }
+                )
+            ) { entry ->
+                val pkg = entry.arguments?.getString("pkg").orEmpty()
+                val sample = entry.arguments?.getString("sample").orEmpty()
+                TransactionRulesScreen(
+                    prefillPackage = pkg,
+                    prefillSample = sample,
+                    onBack = { navController.popBackStack() },
+                    onOpenParserRules = { pPkg, pSample ->
+                        val encPkg = Uri.encode(pPkg)
+                        val encSample = Uri.encode(pSample)
+                        navController.navigate("parser_rules?pkg=$encPkg&sample=$encSample")
+                    }
+                )
             }
             composable("categories") {
                 CategoriesScreen(onBack = { navController.popBackStack() })
