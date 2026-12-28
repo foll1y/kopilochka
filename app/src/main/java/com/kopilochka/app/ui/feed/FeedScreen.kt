@@ -28,6 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -90,6 +92,7 @@ fun FeedScreen(
 
     var editorInitial by remember { mutableStateOf<TransactionEditorInitial?>(null) }
     var editingBalanceAccount by remember { mutableStateOf<AccountEntity?>(null) }
+    var showRatesAndAccounts by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let { msg ->
@@ -292,71 +295,131 @@ fun FeedScreen(
                             color = c.muted
                         )
                         Spacer(modifier = Modifier.height(4.dp))
+                        val activeAccountName = state.allAccounts.firstOrNull { it.id == state.filterAccountId }?.name
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(c.surface)
-                                .border(1.dp, c.divider, RoundedCornerShape(999.dp))
-                                .clickable { viewModel.refreshRates() }
+                                .background(if (showRatesAndAccounts || activeAccountName != null) c.accentSoft else c.surface)
+                                .border(
+                                    1.dp,
+                                    if (showRatesAndAccounts || activeAccountName != null) c.accent else c.divider,
+                                    RoundedCornerShape(999.dp)
+                                )
+                                .clickable { showRatesAndAccounts = !showRatesAndAccounts }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (state.isRefreshingRates) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(13.dp),
-                                    strokeWidth = 1.6.dp,
-                                    color = c.accent
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Default.Refresh,
-                                    contentDescription = "Обновить курсы",
-                                    tint = c.accent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
                             Text(
-                                text = "1 USDT = ${CurrencyConverter.formatGrouped(state.usdtToVnd, 0)} ₫ · ${CurrencyConverter.formatGrouped(state.usdtToRub, 2)} ₽",
-                                style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
-                                color = c.muted
+                                text = if (activeAccountName != null) "Курсы и счета · $activeAccountName" else "Курсы и счета",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (showRatesAndAccounts || activeAccountName != null) c.accent else c.muted
+                            )
+                            Icon(
+                                imageVector = if (showRatesAndAccounts) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (showRatesAndAccounts) "Свернуть курсы и счета" else "Раскрыть курсы и счета",
+                                tint = if (showRatesAndAccounts || activeAccountName != null) c.accent else c.muted,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
-                    }
-                }
 
-                // Compact balance pills
-                if (state.trackedAccounts.isNotEmpty()) {
-                    item(key = "balances") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 12.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            state.trackedAccounts.forEach { account ->
+                        AnimatedVisibility(visible = showRatesAndAccounts) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(c.surface)
+                                    .border(1.dp, c.divider, RoundedCornerShape(14.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(c.surface)
+                                        .background(c.bg)
                                         .border(1.dp, c.divider, RoundedCornerShape(999.dp))
-                                        .clickable { editingBalanceAccount = account }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .clickable { viewModel.refreshRates() }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    if (state.isRefreshingRates) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = c.accent
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Default.Refresh,
+                                            contentDescription = "Обновить курсы",
+                                            tint = if (state.ratesAreApproximate) c.warnText else c.accent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    val rateOp = if (state.ratesAreApproximate) "≈" else "="
+                                    val approxSuffix = if (state.ratesAreApproximate) " (прибл.)" else ""
                                     Text(
-                                        text = account.name,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = c.muted
+                                        text = "1 USDT $rateOp ${CurrencyConverter.formatGrouped(state.usdtToVnd, 0)} ₫ · ${CurrencyConverter.formatGrouped(state.usdtToRub, 2)} ₽$approxSuffix",
+                                        style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
+                                        color = if (state.ratesAreApproximate) c.warnText else c.muted
                                     )
-                                    Text(
-                                        text = CurrencyConverter.formatAmount(account.currentBalance, account.defaultCurrency),
-                                        style = MaterialTheme.typography.labelMedium.merge(TabularStyle),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = c.text
+                                }
+
+                                if (state.trackedAccounts.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        state.trackedAccounts.forEach { account ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(c.bg)
+                                                    .border(1.dp, c.divider, RoundedCornerShape(999.dp))
+                                                    .clickable { editingBalanceAccount = account }
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = account.name,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = c.muted
+                                                )
+                                                Text(
+                                                    text = CurrencyConverter.formatAmount(account.currentBalance, account.defaultCurrency),
+                                                    style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = c.text
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FlatFilterPill(
+                                        label = "Все счета",
+                                        selected = state.filterAccountId == null,
+                                        onClick = { viewModel.setFilterAccount(null) }
                                     )
+                                    state.allAccounts.forEach { acc ->
+                                        FlatFilterPill(
+                                            label = acc.name,
+                                            selected = state.filterAccountId == acc.id,
+                                            onClick = { viewModel.setFilterAccount(acc.id) }
+                                        )
+                                    }
                                 }
                             }
                         }

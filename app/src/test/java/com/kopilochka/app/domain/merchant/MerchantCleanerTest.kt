@@ -86,4 +86,11 @@ class MerchantCleanerTest {
         assertEquals("VietQR", result.merchant)
         assertEquals("VietQR", result.cleanKeyword)
     }
+
+    @Test
+    fun `suggestMatchKeyword ignores generic payment methods like VietQR`() {
+        assertNull(MerchantCleaner.suggestMatchKeyword("VietQR", "VietQR", "Binance"))
+        assertNull(MerchantCleaner.suggestMatchKeyword("Bybit Pay", "Payment", "Bybit"))
+        assertEquals("Highlands Coffee", MerchantCleaner.suggestMatchKeyword("Highlands Coffee", "ND:HIGHLANDS COFFEE", "VietinBank"))
+    }
 }

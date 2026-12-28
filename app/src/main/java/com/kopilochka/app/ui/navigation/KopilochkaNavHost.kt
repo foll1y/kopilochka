@@ -57,6 +57,7 @@ import androidx.navigation.navArgument
 import com.kopilochka.app.data.local.entity.AccountEntity
 import com.kopilochka.app.data.local.entity.CategoryEntity
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
+import com.kopilochka.app.data.local.entity.TransactionEntity
 import com.kopilochka.app.data.preferences.UserPreferencesRepository
 import com.kopilochka.app.data.repository.KopilochkaRepository
 import com.kopilochka.app.domain.model.DisplayCurrency
@@ -75,9 +76,12 @@ import com.kopilochka.app.ui.settings.TrackedAppsScreen
 import com.kopilochka.app.ui.settings.TransactionRulesScreen
 import com.kopilochka.app.ui.theme.KopilochkaTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -87,6 +91,7 @@ data class AppShellState(
     val unparsedCount: Int = 0,
     val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
+    val recentTransactions: List<TransactionEntity> = emptyList(),
     val ratesMap: Map<String, ExchangeRateEntity> = emptyMap(),
     val displayCurrency: DisplayCurrency = DisplayCurrency.VND
 )
@@ -96,7 +101,7 @@ class AppShellViewModel @Inject constructor(
     private val repository: KopilochkaRepository,
     prefsRepo: UserPreferencesRepository
 ) : ViewModel() {
-    val state: StateFlow<AppShellState> = combine(
+    private val baseFlow = combine(
         repository.observeUnparsedCount(),
         repository.observeAccounts(),
         repository.observeCategories(),
@@ -110,7 +115,14 @@ class AppShellViewModel @Inject constructor(
             ratesMap = rates.associateBy { it.currencyCode.uppercase() },
             displayCurrency = prefs.displayCurrency
         )
-    }.stateIn(
+    }
+
+    val state: StateFlow<AppShellState> = combine(
+        baseFlow,
+        repository.observeTransactions().map { it.take(100) }
+    ) { base, recentTxs ->
+        base.copy(recentTransactions = recentTxs)
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = AppShellState()
@@ -154,7 +166,7 @@ private enum class TopTab(
 ) {
     FEED("feed", "Лента", Icons.AutoMirrored.Filled.ReceiptLong),
     ANALYTICS("analytics", "Отчёты", Icons.Default.BarChart),
-    INBOX("inbox", "Пуши", Icons.Default.Inbox),
+    INBOX("inbox", "Входящие", Icons.Default.Inbox),
     SETTINGS("settings", "Ещё", Icons.Default.Settings)
 }
 
@@ -346,13 +358,18 @@ fun KopilochkaNavHost(
     }
 
     if (showQuickAdd) {
+        val defaultAcc = shellState.accounts.firstOrNull { acc ->
+            shellState.recentTransactions.firstOrNull()?.accountId == acc.id
+        } ?: shellState.accounts.firstOrNull()
         TransactionEditorSheet(
             initial = TransactionEditorInitial(
-                currency = shellState.displayCurrency.code
+                accountId = defaultAcc?.id ?: com.kopilochka.app.data.local.DefaultIds.ACC_CASH_VND,
+                currency = defaultAcc?.defaultCurrency ?: shellState.displayCurrency.code
             ),
             accounts = shellState.accounts,
             categories = shellState.categories,
             ratesMap = shellState.ratesMap,
+            allTransactions = shellState.recentTransactions,
             onDismiss = { showQuickAdd = false },
             onSave = shellViewModel::saveQuickTransaction
         )

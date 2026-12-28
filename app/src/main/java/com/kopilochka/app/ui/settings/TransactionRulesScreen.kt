@@ -415,7 +415,7 @@ private fun TransactionRuleEditorSheet(
     var priorityText by remember { mutableStateOf((existing?.priority ?: 50).toString()) }
     var customName by remember { mutableStateOf(if (isNew) "" else existing?.name.orEmpty()) }
 
-    var applyToPast by remember { mutableStateOf(!(existing?.actionIgnore ?: false)) }
+    var applyToPast by remember { mutableStateOf(false) }
 
     val regexInvalid = remember(useRegex, textContains) {
         useRegex && textContains.isNotBlank() && runCatching { Regex(textContains) }.isFailure
@@ -610,7 +610,7 @@ private fun TransactionRuleEditorSheet(
                             .background(if (active) (if (isIgn) c.expense else c.accent) else c.surface)
                             .clickable {
                                 actionIgnore = isIgn
-                                applyToPast = !isIgn
+                                applyToPast = false
                             }
                             .padding(vertical = 7.dp),
                         contentAlignment = Alignment.Center

@@ -187,4 +187,47 @@ class BackupManagerTest {
         assertTrue(decoded.transactionRules.isEmpty())
         assertEquals(null, decoded.preferences?.feedTypeFilter)
     }
+
+    @Test
+    fun `reconcileMergedAccountBalances updates CASH balance for newly merged transactions without rolling back BANK balance`() {
+        val localCash = DatabaseSeeder.defaultAccounts(1_000L).first { it.id == DefaultIds.ACC_CASH_VND }
+            .copy(currentBalance = BigDecimal("1000000"), updatedAt = 500L)
+        val incomingCash = localCash.copy(currentBalance = BigDecimal("800000"), updatedAt = 400L)
+        val localBank = DatabaseSeeder.defaultAccounts(1_000L).first { it.id == DefaultIds.ACC_VIETINBANK }
+            .copy(currentBalance = BigDecimal("500000"), updatedAt = 1_766_200_000_000L)
+
+        val incomingExpenseCash = sampleTx("tx-cash-new", "200000", updatedAt = 600L).copy(
+            accountId = DefaultIds.ACC_CASH_VND
+        )
+        val olderIncomingBankTx = sampleTx("tx-bank-old", "100000", updatedAt = 600L).copy(
+            accountId = DefaultIds.ACC_VIETINBANK,
+            timestamp = 1_766_100_000_000L
+        )
+
+        val mergedAccountsRaw = BackupMerger.mergeByUpdatedAt(
+            listOf(localCash, localBank),
+            listOf(incomingCash),
+            { it.id },
+            { it.updatedAt }
+        )
+        val mergedTxs = BackupMerger.mergeByUpdatedAt(
+            emptyList(),
+            listOf(incomingExpenseCash, olderIncomingBankTx),
+            { it.id },
+            { it.updatedAt }
+        )
+        val reconciled = BackupMerger.reconcileMergedAccountBalances(
+            localAccounts = listOf(localCash, localBank),
+            incomingAccounts = listOf(incomingCash),
+            mergedAccounts = mergedAccountsRaw,
+            localTransactions = emptyList(),
+            incomingTransactions = listOf(incomingExpenseCash, olderIncomingBankTx),
+            mergedTransactions = mergedTxs
+        ).associateBy { it.id }
+
+        // Local CASH (1,000,000) won LWW, minus newly merged 200,000 expense => 800,000
+        assertEquals(0, BigDecimal("800000").compareTo(reconciled[DefaultIds.ACC_CASH_VND]!!.currentBalance))
+        // BANK balance (500,000) is newer than olderIncomingBankTx => stays 500,000
+        assertEquals(0, BigDecimal("500000").compareTo(reconciled[DefaultIds.ACC_VIETINBANK]!!.currentBalance))
+    }
 }

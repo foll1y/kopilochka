@@ -254,4 +254,24 @@ class KopilochkaRepositoryTest {
         assertNull(f.cpDao.getActive().first().defaultCategoryId)
         assertNull(f.txRuleDao.getActiveEnabled().first().setCategoryId)
     }
+
+    @Test
+    fun `editing or deleting older BANK transaction does not shift newer bank balance`() = runTest {
+        val f = buildFixture()
+        val olderTs = 1_766_174_520_000L
+        val newerTs = olderTs + 3_600_000L
+
+        val oldTxId = f.repo.saveTransaction(null, TransactionType.EXPENSE, BigDecimal("100000"), "VND", DefaultIds.ACC_VIETINBANK, DefaultIds.CAT_CAFE, "Old", "Cafe", olderTs)
+        f.repo.saveTransaction(null, TransactionType.EXPENSE, BigDecimal("50000"), "VND", DefaultIds.ACC_VIETINBANK, DefaultIds.CAT_CAFE, "New", "Cafe", newerTs)
+        // Simulate bank SDC balance synced to 850,000
+        f.accountDao.updateBalance(DefaultIds.ACC_VIETINBANK, BigDecimal("850000"), newerTs)
+
+        // Edit older transaction amount: bank balance must stay 850,000
+        f.repo.saveTransaction(oldTxId, TransactionType.EXPENSE, BigDecimal("250000"), "VND", DefaultIds.ACC_VIETINBANK, DefaultIds.CAT_CAFE, "Old edited", "Cafe", olderTs)
+        assertEquals(0, BigDecimal("850000").compareTo(f.accountDao.getById(DefaultIds.ACC_VIETINBANK)!!.currentBalance))
+
+        // Delete older transaction: bank balance must still stay 850,000
+        f.repo.deleteTransaction(oldTxId)
+        assertEquals(0, BigDecimal("850000").compareTo(f.accountDao.getById(DefaultIds.ACC_VIETINBANK)!!.currentBalance))
+    }
 }

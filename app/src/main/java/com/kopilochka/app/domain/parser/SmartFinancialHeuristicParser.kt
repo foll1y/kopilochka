@@ -34,7 +34,10 @@ object SmartFinancialHeuristicParser {
         """(?iu)(?:unread message|new message|replied to|непрочитан[а-яА-ЯёЁ]*\s+сообщени|новое сообщение|вам написал)"""
     )
     private val nonFinalStatusRegex = Regex(
-        """(?iu)(?:\bfailed\b|\bdeclined\b|\brejected\b|\bcancell?ed\b|\bunsuccessful\b|\bexpired\b|\bpending\b|\bsubmitted\b|\bprocessing\b|awaiting confirmation|in progress|ошибк[аи]|отклонен[оа]?|отменен[оа]?|не удалось|в обработке|заявка создана|ожидает подтверждения|в ожидании)"""
+        """(?iu)(?:\bfailed\b|\bdeclined\b|\brejected\b|\bcancell?ed\b|\bunsuccessful\b|\bexpired\b|\bpending\b|\bsubmitted\b|\bprocessing\b|awaiting confirmation|in progress|insufficient\s+(?:funds|balance)|ошибк[аи]|отклонен[оа]?|отменен[оа]?|не удалось|недостаточно средств|в обработке|заявка создана|ожидает подтверждения|в ожидании|thất bại|không thành công|bị từ chối|đã hủy)"""
+    )
+    private val reminderNoiseRegex = Regex(
+        """(?iu)(?:\breminder\b|payment\s+due|bill\s+due|due\s+(?:date|on|soon|tomorrow|today)|upcoming\s+(?:payment|bill)|scheduled\s+payment|auto[\s-]?pay\s+(?:reminder|upcoming)|напоминани[ея]|срок\s+оплаты|к\s+оплате|предстоящ[а-яА-ЯёЁ]*\s+плат[её]ж|не\s+забудьте\s+оплатить|nhắc\s+(?:thanh\s+toán|nợ|hẹn)|đến\s+hạn\s+thanh\s+toán|sắp\s+đến\s+hạn)"""
     )
 
     private val completedCashbackRegex = Regex(
@@ -74,16 +77,15 @@ object SmartFinancialHeuristicParser {
         """(?iu)(?:\bfee\b|комисс[а-яА-ЯёЁ]*|\bphí\b|\bnetwork fee\b|\bgas\b)"""
     )
 
-    fun analyze(title: String, text: String): ParseResult {
-        val combined = buildCombined(title, text)
-        if (combined.isBlank()) return ParseResult.Unparsed
-
-        // 1. Gatekeeper rejects promos, security/OTP, chat noise, and failed/pending notices
+    fun checkNonTransactionGatekeeper(combined: String): ParseResult.Ignored? {
         if (chatNoiseRegex.containsMatchIn(combined)) {
             return ParseResult.Ignored("heuristic_chat", "Умный фильтр: сообщение чата")
         }
         if (securityNoiseRegex.containsMatchIn(combined)) {
             return ParseResult.Ignored("heuristic_security", "Умный фильтр: код/вход")
+        }
+        if (reminderNoiseRegex.containsMatchIn(combined)) {
+            return ParseResult.Ignored("heuristic_reminder", "Умный фильтр: напоминание о платеже")
         }
         val isCompletedCashback = completedCashbackRegex.containsMatchIn(combined)
         if (!isCompletedCashback && promoNoiseRegex.containsMatchIn(combined)) {
@@ -92,6 +94,15 @@ object SmartFinancialHeuristicParser {
         if (nonFinalStatusRegex.containsMatchIn(combined)) {
             return ParseResult.Ignored("heuristic_status", "Умный фильтр: промежуточный или отменённый статус")
         }
+        return null
+    }
+
+    fun analyze(title: String, text: String): ParseResult {
+        val combined = buildCombined(title, text)
+        if (combined.isBlank()) return ParseResult.Unparsed
+
+        // 1. Gatekeeper rejects promos, security/OTP, chat noise, reminders, and failed/pending notices
+        checkNonTransactionGatekeeper(combined)?.let { return it }
 
         // 2. Extract monetary tokens bidirectionally
         val tokens = extractTokens(combined)

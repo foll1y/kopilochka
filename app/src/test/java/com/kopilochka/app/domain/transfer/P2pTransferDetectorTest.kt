@@ -80,4 +80,35 @@ class P2pTransferDetectorTest {
         )
         assertNull(match)
     }
+
+    @Test
+    fun `rejects ambiguous match when two candidates have identical amount within 2 minutes`() {
+        val bybitOut1 = tx("tx_bybit_1", DefaultIds.ACC_BYBIT, "EXPENSE", "100", "USDT", 1_000_000L)
+        val bybitOut2 = tx("tx_bybit_2", DefaultIds.ACC_BYBIT, "EXPENSE", "100", "USDT", 1_000_000L + 60_000L)
+        val bankIn = tx("tx_bank", DefaultIds.ACC_VIETINBANK, "INCOME", "2600000", "VND", 1_000_000L + 3 * 60_000L)
+
+        val match = detector.findBestMatch(
+            newTransaction = bankIn,
+            newAccount = accounts[DefaultIds.ACC_VIETINBANK]!!,
+            candidates = listOf(bybitOut1, bybitOut2),
+            accountsById = accounts
+        )
+        assertNull(match)
+    }
+
+    @Test
+    fun `skips candidate that already has a suggested link`() {
+        val alreadySuggested = tx("tx_bybit_used", DefaultIds.ACC_BYBIT, "EXPENSE", "100", "USDT", 1_000_000L)
+            .copy(suggestedLinkTransactionId = "tx_other")
+        val bankIn = tx("tx_bank", DefaultIds.ACC_VIETINBANK, "INCOME", "2600000", "VND", 1_000_000L + 2 * 60_000L)
+
+        val match = detector.findBestMatch(
+            newTransaction = bankIn,
+            newAccount = accounts[DefaultIds.ACC_VIETINBANK]!!,
+            candidates = listOf(alreadySuggested),
+            accountsById = accounts
+        )
+        assertNull(match)
+    }
 }
+

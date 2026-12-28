@@ -30,12 +30,13 @@ class P2pTransferDetector(
         val newUsdt = toUsdt(newTransaction)
         if (newUsdt <= BigDecimal.ZERO) return null
 
-        return candidates
+        val ranked = candidates
             .asSequence()
             .filter { candidate ->
                 candidate.id != newTransaction.id &&
                     candidate.deletedAt == null &&
                     candidate.linkedTransactionId == null &&
+                    candidate.suggestedLinkTransactionId == null &&
                     candidate.type != TransactionType.TRANSFER.name &&
                     abs(candidate.timestamp - newTransaction.timestamp) <= windowMs
             }
@@ -69,8 +70,25 @@ class P2pTransferDetector(
                     null
                 }
             }
-            .minWithOrNull(compareBy<Triple<TransactionEntity, BigDecimal, Long>> { it.second }.thenBy { it.third })
-            ?.first
+            .sortedWith(compareBy<Triple<TransactionEntity, BigDecimal, Long>> { it.second }.thenBy { it.third })
+            .toList()
+
+        if (ranked.isEmpty()) return null
+        if (ranked.size >= 2) {
+            val first = ranked[0]
+            val second = ranked[1]
+            val ratioGap = second.second.subtract(first.second).abs()
+            val timeGap = abs(second.third - first.third)
+            if (ratioGap <= AMBIGUOUS_RATIO_GAP && timeGap <= AMBIGUOUS_TIME_GAP_MS) {
+                return null
+            }
+        }
+        return ranked.first().first
+    }
+
+    companion object {
+        private val AMBIGUOUS_RATIO_GAP = BigDecimal("0.005")
+        private const val AMBIGUOUS_TIME_GAP_MS = 2 * 60_000L
     }
 
     private fun toUsdt(tx: TransactionEntity): BigDecimal {

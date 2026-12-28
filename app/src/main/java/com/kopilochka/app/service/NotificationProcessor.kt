@@ -20,7 +20,6 @@ import com.kopilochka.app.domain.model.RawNotificationStatus
 import com.kopilochka.app.domain.model.TransactionSource
 import com.kopilochka.app.domain.model.TransactionType
 import com.kopilochka.app.domain.model.UuidGenerator
-import com.kopilochka.app.domain.parser.KnownPackages
 import com.kopilochka.app.domain.parser.NotificationParserEngine
 import com.kopilochka.app.domain.parser.ParseResult
 import com.kopilochka.app.domain.parser.SmartFinancialHeuristicParser
@@ -29,7 +28,6 @@ import com.kopilochka.app.domain.rules.TransactionRuleInput
 import com.kopilochka.app.domain.transfer.P2pTransferDetector
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -78,7 +76,7 @@ class NotificationProcessor @Inject constructor(
     ): ProcessingOutcome = processMutex.withLock {
         seedEnsure.ensureSeeded()
         val now = System.currentTimeMillis()
-        val contentHash = computeHash(packageName, title, text)
+        val contentHash = NotificationDeduplicator.computeHash(packageName, title, text)
         val rawId = UuidGenerator.newId(now)
 
         // 1. Exact hash deduplication (24h for InboxStyle grouped lines, 60s default)
@@ -306,37 +304,41 @@ class NotificationProcessor @Inject constructor(
 
                 transactionRunner.runInTransaction {
                     val accounts = accountDao.getActive()
-                    val canonicalGroupId = KnownPackages.groupIdForPackage(raw.packageName)
-                    val account = accounts.firstOrNull { it.packageName.equals(raw.packageName, true) && it.isEnabled }
-                        ?: accounts.firstOrNull { it.packageName.equals(raw.packageName, true) }
-                        ?: canonicalGroupId?.let { gid -> accounts.firstOrNull { it.id == gid } }
-                        ?: accounts.firstOrNull { it.id == DefaultIds.ACC_CASH_VND }
-                        ?: accounts.firstOrNull()
+                    val account = NotificationAccountResolver.resolve(accounts, raw.packageName)
 
                     if (account == null) {
                         rawNotificationDao.upsert(
                             raw.copy(
                                 status = RawNotificationStatus.UNPARSED.name,
+                                suggestedType = parseResult.type.name,
+                                suggestedAmount = parseResult.amount,
+                                suggestedCurrency = parseResult.currency,
                                 updatedAt = now
                             )
                         )
                         return@runInTransaction ProcessingOutcome(
                             status = RawNotificationStatus.UNPARSED,
                             rawNotificationId = raw.id,
-                            message = "Нет активных счетов — сохранено во Входящие"
+                            message = "Счёт для ${raw.appLabel.ifBlank { raw.packageName }} не найден — сохранено во Входящие"
                         )
                     }
 
                     val txTimestamp = parseResult.parsedTimestamp ?: raw.postTime
+                    val noteText = parseResult.note ?: raw.title.ifBlank { raw.text }.take(140)
 
-                    // 3-minute semantic deduplication (same account + type + currency + exact amount)
-                    val semanticDup = transactionDao.findSemanticCandidates(
+                    val semanticCandidates = transactionDao.findSemanticCandidates(
                         accountId = account.id,
                         type = parseResult.type.name,
                         currency = parseResult.currency,
                         startMs = txTimestamp - SEMANTIC_DEDUP_WINDOW_MS,
                         endMs = txTimestamp + SEMANTIC_DEDUP_WINDOW_MS
-                    ).firstOrNull { it.originalAmount.compareTo(parseResult.amount) == 0 }
+                    )
+                    val semanticDup = NotificationDeduplicator.findSemanticDuplicate(
+                        candidates = semanticCandidates,
+                        account = account,
+                        parseResult = parseResult,
+                        noteText = noteText
+                    )
 
                     if (semanticDup != null) {
                         rawNotificationDao.upsert(
@@ -361,7 +363,6 @@ class NotificationProcessor @Inject constructor(
                     val sourceType = runCatching { AccountSourceType.valueOf(account.sourceType) }
                         .getOrDefault(AccountSourceType.BANK)
 
-                    val noteText = parseResult.note ?: raw.title.ifBlank { raw.text }.take(140)
                     val cleaned = MerchantCleaner.analyze(
                         rawNote = parseResult.note,
                         rawTitle = raw.title,
@@ -524,17 +525,11 @@ class NotificationProcessor @Inject constructor(
         }
     }
 
-    private fun computeHash(packageName: String, title: String, text: String): String {
-        val raw = "$packageName|${title.trim()}|${text.trim()}"
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
-    }
-
     companion object {
         const val DEDUP_WINDOW_MS = 60_000L
         const val INBOX_STYLE_DEDUP_WINDOW_MS = 24 * 60 * 60_000L
         const val MASKED_SECURITY_TEXT = "[Скрыто: уведомление безопасности / OTP]"
-        private const val SEMANTIC_DEDUP_WINDOW_MS = 3 * 60_000L
+        private const val SEMANTIC_DEDUP_WINDOW_MS = 30_000L
         private const val P2P_WINDOW_MS = 20 * 60_000L
     }
 }

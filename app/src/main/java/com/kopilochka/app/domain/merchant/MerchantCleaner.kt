@@ -154,6 +154,13 @@ object MerchantCleaner {
         return digits.takeIf { it.length >= 4 }
     }
 
+    private val genericPaymentKeywords = setOf(
+        "vietqr", "qr", "qrpay", "qr pay", "bybit pay", "bybit card", "binance pay",
+        "payment", "transfer", "card", "deposit", "withdraw", "withdrawal",
+        "оплата", "перевод", "пополнение", "вывод", "покупка", "списание", "платеж", "платёж",
+        "thanh toan", "chuyen tien", "chuyen khoan"
+    )
+
     fun suggestMatchKeyword(
         merchant: String?,
         note: String?,
@@ -163,7 +170,8 @@ object MerchantCleaner {
         val fromNote = cleanMerchantText(note)
         if (fromNote != null &&
             letterRegex.findAll(fromNote).count() >= 2 &&
-            fromNote.lowercase() != accLower
+            fromNote.lowercase() != accLower &&
+            fromNote.lowercase() !in genericPaymentKeywords
         ) {
             return fromNote
         }
@@ -171,7 +179,8 @@ object MerchantCleaner {
         val fromMerchant = cleanMerchantText(merchant) ?: merchant?.trim()?.takeIf { it.isNotEmpty() }
         if (fromMerchant != null &&
             letterRegex.findAll(fromMerchant).count() >= 2 &&
-            fromMerchant.lowercase() != accLower
+            fromMerchant.lowercase() != accLower &&
+            fromMerchant.lowercase() !in genericPaymentKeywords
         ) {
             return truncateByWord(fromMerchant, 36)
         }

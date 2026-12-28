@@ -82,7 +82,7 @@ fun SaveCounterpartyDialog(
     var selectedCategoryId by remember { mutableStateOf(initialCategoryId) }
     var selectedType by remember { mutableStateOf(initialDefaultType) }
     var note by remember { mutableStateOf(initialNote) }
-    var applyToPast by remember { mutableStateOf(true) }
+    var applyToPast by remember { mutableStateOf(false) }
 
     val draftCounterparty = remember(displayName, accountNumber, matchKeyword, selectedCategoryId, selectedType) {
         val now = System.currentTimeMillis()
@@ -296,7 +296,7 @@ fun LearnFromEditDialog(
     onConfirm: (applyToPast: Boolean) -> Unit
 ) {
     val c = KopilochkaTheme.colors
-    var applyToPast by remember { mutableStateOf(true) }
+    var applyToPast by remember { mutableStateOf(false) }
     var keywordText by remember(suggestedKeyword) { mutableStateOf(suggestedKeyword.orEmpty()) }
     val categoriesById = remember(categories) { categories.associateBy { it.id } }
 

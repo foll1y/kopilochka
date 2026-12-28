@@ -8,6 +8,7 @@ import com.kopilochka.app.data.local.entity.CategoryEntity
 import com.kopilochka.app.data.local.entity.ExchangeRateEntity
 import com.kopilochka.app.data.local.entity.ParserRuleEntity
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
+import com.kopilochka.app.data.local.entity.TransactionEntity
 import com.kopilochka.app.data.repository.KopilochkaRepository
 import com.kopilochka.app.domain.merchant.MerchantCleaner
 import com.kopilochka.app.domain.model.RawNotificationStatus
@@ -16,10 +17,12 @@ import com.kopilochka.app.domain.parser.KnownPackages
 import com.kopilochka.app.domain.parser.ParserRuleSynthesizer
 import com.kopilochka.app.service.NotificationProcessor
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -35,6 +38,7 @@ enum class InboxFilter(val label: String) {
 data class InboxUiState(
     val filter: InboxFilter = InboxFilter.UNPARSED,
     val notifications: List<RawNotificationEntity> = emptyList(),
+    val transactionsById: Map<String, TransactionEntity> = emptyMap(),
     val unparsedCount: Int = 0,
     val allCount: Int = 0,
     val accounts: List<AccountEntity> = emptyList(),
@@ -58,9 +62,16 @@ class InboxViewModel @Inject constructor(
         repository.observeRawNotifications(),
         repository.observeAccounts(),
         repository.observeCategories(),
-        repository.observeRates()
-    ) { allRaw, accounts, categories, rates ->
-        InboxDataBundle(allRaw, accounts, categories, rates.associateBy { it.currencyCode.uppercase() })
+        repository.observeRates(),
+        repository.observeTransactions()
+    ) { allRaw, accounts, categories, rates, txs ->
+        InboxDataBundle(
+            allRaw = allRaw,
+            accounts = accounts,
+            categories = categories,
+            ratesMap = rates.associateBy { it.currencyCode.uppercase() },
+            transactionsById = txs.associateBy { it.id }
+        )
     }
 
     val uiState: StateFlow<InboxUiState> = combine(
@@ -84,6 +95,7 @@ class InboxViewModel @Inject constructor(
         InboxUiState(
             filter = activeFilter,
             notifications = filtered,
+            transactionsById = bundle.transactionsById,
             unparsedCount = bundle.allRaw.count { it.status == RawNotificationStatus.UNPARSED.name },
             allCount = bundle.allRaw.size,
             accounts = bundle.accounts,
@@ -92,7 +104,7 @@ class InboxViewModel @Inject constructor(
             isReparsing = reparsing,
             statusMessage = msg
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = InboxUiState()
@@ -102,7 +114,8 @@ class InboxViewModel @Inject constructor(
         val allRaw: List<RawNotificationEntity>,
         val accounts: List<AccountEntity>,
         val categories: List<CategoryEntity>,
-        val ratesMap: Map<String, ExchangeRateEntity>
+        val ratesMap: Map<String, ExchangeRateEntity>,
+        val transactionsById: Map<String, TransactionEntity>
     )
 
     fun setFilter(newFilter: InboxFilter) {

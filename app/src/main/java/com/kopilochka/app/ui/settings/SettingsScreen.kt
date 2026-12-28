@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Tune
@@ -102,6 +104,10 @@ fun SettingsScreen(
         mutableStateOf(isIgnoringBatteryOptimizations(context))
     }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var confirmReplaceAllUri by remember { mutableStateOf<Uri?>(null) }
+    var diagnosticsExpanded by remember {
+        mutableStateOf(!(notificationAccessGranted && ignoringBattery))
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -109,6 +115,9 @@ fun SettingsScreen(
                 notificationAccessGranted =
                     KopilochkaNotificationListenerService.isNotificationAccessEnabled(context)
                 ignoringBattery = isIgnoringBatteryOptimizations(context)
+                if (!(notificationAccessGranted && ignoringBattery)) {
+                    diagnosticsExpanded = true
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -156,7 +165,7 @@ fun SettingsScreen(
                 )
             }
 
-            // Status banner
+            // Collapsible listener diagnostics block
             item {
                 val allOk = notificationAccessGranted && ignoringBattery
                 val bannerBg = if (notificationAccessGranted) c.accentSoft else c.warnSoft
@@ -166,9 +175,7 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(bannerBg)
-                        .clickable {
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                        }
+                        .clickable { diagnosticsExpanded = !diagnosticsExpanded }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -177,64 +184,110 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (notificationAccessGranted) "Перехватчик активен" else "Нужен доступ к пушам",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = bannerFg
-                            )
-                            Text(
-                                text = when {
-                                    allOk -> "Доступ выдан · батарея без ограничений"
-                                    notificationAccessGranted -> "Нажмите ниже, чтобы отключить оптимизацию батареи"
-                                    else -> "Нажмите, чтобы разрешить чтение уведомлений"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.muted
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(if (notificationAccessGranted) c.accent else c.warnText),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = if (notificationAccessGranted) Icons.Default.Check else Icons.Default.Warning,
-                                contentDescription = null,
-                                tint = if (notificationAccessGranted) c.onAccent else Color.Black,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(if (notificationAccessGranted) c.accent else c.warnText),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (notificationAccessGranted) Icons.Default.Check else Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = if (notificationAccessGranted) c.onAccent else Color.Black,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = if (notificationAccessGranted) "Перехватчик активен" else "Нужен доступ к пушам",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = bannerFg
+                                )
+                                if (!diagnosticsExpanded) {
+                                    Text(
+                                        text = if (allOk) "Диагностика · всё в порядке" else "Требуется настройка",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.muted
+                                    )
+                                }
+                            }
                         }
+                        Icon(
+                            imageVector = if (diagnosticsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Диагностика перехватчика",
+                            tint = c.muted,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
 
-                    if (!ignoringBattery) {
+                    if (diagnosticsExpanded) {
+                        Text(
+                            text = when {
+                                allOk -> "Доступ к уведомлениям выдан · батарея без ограничений"
+                                notificationAccessGranted -> "Доступ выдан, но оптимизация батареи может останавливать перехватчик"
+                                else -> "Разрешите чтение уведомлений, чтобы операции подхватывались автоматически"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.muted
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(c.bg.copy(alpha = 0.55f))
                                 .clickable {
-                                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                        data = Uri.parse("package:${context.packageName}")
-                                    }
-                                    runCatching { context.startActivity(intent) }.onFailure {
-                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                                    }
+                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                                 }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Default.BatteryChargingFull, contentDescription = null, tint = c.warnText, modifier = Modifier.size(16.dp))
                             Text(
-                                "Отключить оптимизацию батареи",
+                                text = "Настройки доступа к уведомлениям",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = c.text
                             )
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = c.muted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (!ignoringBattery) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.bg.copy(alpha = 0.55f))
+                                    .clickable {
+                                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        }
+                                        runCatching { context.startActivity(intent) }.onFailure {
+                                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.BatteryChargingFull, contentDescription = null, tint = c.warnText, modifier = Modifier.size(16.dp))
+                                Text(
+                                    "Отключить оптимизацию батареи",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = c.text
+                                )
+                            }
                         }
                     }
                 }
@@ -529,10 +582,36 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { pendingImportUri = null }) { Text("Отмена", color = c.muted) }
                     OutlinedButton(onClick = {
-                        viewModel.importJson(uri, ImportMode.REPLACE_ALL)
+                        confirmReplaceAllUri = uri
                         pendingImportUri = null
                     }) { Text("Заменить всё") }
                 }
+            }
+        )
+    }
+
+    confirmReplaceAllUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { confirmReplaceAllUri = null },
+            containerColor = c.surface,
+            title = { Text("Заменить все данные?", color = c.expense, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "Все текущие операции, счета, категории, контрагенты и правила будут безвозвратно удалены и заменены данными из файла бэкапа. Продолжить?",
+                    color = c.muted
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = c.expense, contentColor = Color.White),
+                    onClick = {
+                        viewModel.importJson(uri, ImportMode.REPLACE_ALL)
+                        confirmReplaceAllUri = null
+                    }
+                ) { Text("Да, заменить всё") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReplaceAllUri = null }) { Text("Отмена", color = c.muted) }
             }
         )
     }

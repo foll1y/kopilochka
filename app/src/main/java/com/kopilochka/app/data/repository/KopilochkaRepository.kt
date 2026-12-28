@@ -148,12 +148,8 @@ class KopilochkaRepository @Inject constructor(
                 val oldAccount = accountDao.getById(existing.accountId)
                 val newAccount = if (existing.accountId == accountId) oldAccount else accountDao.getById(accountId)
 
-                val oldApplies = oldAccount != null &&
-                    oldAccount.trackBalance &&
-                    oldAccount.defaultCurrency.equals(existing.originalCurrency, true)
-                val newApplies = newAccount != null &&
-                    newAccount.trackBalance &&
-                    newAccount.defaultCurrency.equals(upperCurrency, true)
+                val oldApplies = shouldAdjustTrackedBalance(oldAccount, existing.originalCurrency, existing.timestamp)
+                val newApplies = shouldAdjustTrackedBalance(newAccount, upperCurrency, timestamp)
 
                 val oldDelta = if (oldApplies) balanceDelta(existing.type, existing.originalAmount) else BigDecimal.ZERO
                 val newDelta = if (newApplies) balanceDelta(type.name, amount) else BigDecimal.ZERO
@@ -164,10 +160,10 @@ class KopilochkaRepository @Inject constructor(
                         accountDao.updateBalance(accountId, oldAccount.currentBalance.add(netChange), now)
                     }
                 } else {
-                    if (oldApplies && oldDelta.compareTo(BigDecimal.ZERO) != 0) {
+                    if (oldApplies && oldAccount != null && oldDelta.compareTo(BigDecimal.ZERO) != 0) {
                         accountDao.updateBalance(oldAccount.id, oldAccount.currentBalance.subtract(oldDelta), now)
                     }
-                    if (newApplies && newDelta.compareTo(BigDecimal.ZERO) != 0) {
+                    if (newApplies && newAccount != null && newDelta.compareTo(BigDecimal.ZERO) != 0) {
                         accountDao.updateBalance(newAccount.id, newAccount.currentBalance.add(newDelta), now)
                     }
                 }
@@ -226,13 +222,26 @@ class KopilochkaRepository @Inject constructor(
         return rebound
     }
 
+    private suspend fun shouldAdjustTrackedBalance(
+        account: AccountEntity?,
+        currency: String,
+        txTimestamp: Long
+    ): Boolean {
+        if (account == null || !account.trackBalance) return false
+        if (!account.defaultCurrency.equals(currency, ignoreCase = true)) return false
+        if (account.sourceType.equals("BANK", ignoreCase = true)) {
+            val latestTs = transactionDao.getLatestTimestampForAccount(account.id)
+            if (latestTs != null && latestTs > txTimestamp) {
+                return false
+            }
+        }
+        return true
+    }
+
     private suspend fun softDeleteTransactionInternal(id: String, now: Long): Boolean {
         val tx = transactionDao.getById(id) ?: return false
         val account = accountDao.getById(tx.accountId)
-        if (account != null &&
-            account.trackBalance &&
-            account.defaultCurrency.equals(tx.originalCurrency, true)
-        ) {
+        if (shouldAdjustTrackedBalance(account, tx.originalCurrency, tx.timestamp) && account != null) {
             val delta = balanceDelta(tx.type, tx.originalAmount)
             if (delta.compareTo(BigDecimal.ZERO) != 0) {
                 accountDao.updateBalance(account.id, account.currentBalance.subtract(delta), now)

@@ -89,6 +89,7 @@ data class FeedUiState(
     val usdtToRub: BigDecimal = BigDecimal("83.5"),
     val vndSource: String = "SEED",
     val rubSource: String = "SEED",
+    val ratesAreApproximate: Boolean = false,
     val ratesMap: Map<String, ExchangeRateEntity> = emptyMap(),
     val isRefreshingRates: Boolean = false,
     val statusMessage: String? = null,
@@ -267,6 +268,11 @@ class FeedViewModel @Inject constructor(
 
         val vndRate = bundle.rates["VND"]
         val rubRate = bundle.rates["RUB"]
+        val nowMs = System.currentTimeMillis()
+        val ratesAreApproximate = vndRate == null || rubRate == null ||
+            vndRate.source.equals("SEED", ignoreCase = true) ||
+            rubRate.source.equals("SEED", ignoreCase = true) ||
+            (nowMs - minOf(vndRate.updatedAt, rubRate.updatedAt) > 24 * 60 * 60_000L)
 
         FeedUiState(
             selectedMonth = month,
@@ -283,6 +289,7 @@ class FeedViewModel @Inject constructor(
             usdtToRub = rubRate?.unitsPerUsdt ?: BigDecimal("83.5"),
             vndSource = vndRate?.source ?: "SEED",
             rubSource = rubRate?.source ?: "SEED",
+            ratesAreApproximate = ratesAreApproximate,
             ratesMap = bundle.rates,
             isRefreshingRates = refreshing,
             statusMessage = message,

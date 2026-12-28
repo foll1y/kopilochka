@@ -399,6 +399,48 @@ fun AnalyticsScreen(
                 }
             }
 
+            // Dedicated uncategorized highlight block
+            if (!state.groupByAccount) {
+                val uncatRow = state.breakdownRows.firstOrNull {
+                    it.id == com.kopilochka.app.data.local.DefaultIds.CAT_UNCATEGORIZED
+                }
+                if (uncatRow != null) {
+                    item(key = "uncategorized_banner") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.warnSoft)
+                                .border(1.dp, c.warnText.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                .clickable { viewModel.openDrillDown(uncatRow.id) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Без категории · ${uncatRow.count} опер.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = c.warnText
+                                )
+                                Text(
+                                    text = "Нажмите, чтобы посмотреть список",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.muted
+                                )
+                            }
+                            Text(
+                                text = CurrencyConverter.formatDisplayCurrency(uncatRow.amount, state.displayCurrency),
+                                style = MaterialTheme.typography.bodyMedium.merge(TabularStyle),
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.text
+                            )
+                        }
+                    }
+                }
+            }
+
             // Flat breakdown list with 3dp colored share bar (no card bricks!)
             if (state.breakdownRows.isEmpty()) {
                 item(key = "empty_rows") {

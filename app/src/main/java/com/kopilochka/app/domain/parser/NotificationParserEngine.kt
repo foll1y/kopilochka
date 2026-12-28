@@ -139,6 +139,11 @@ class NotificationParserEngine {
             }
         }
 
+        // Global gatekeeper: never create transactions from declined/failed, promo, or payment reminder notices
+        if (useHeuristicFallback) {
+            SmartFinancialHeuristicParser.checkNonTransactionGatekeeper(combined)?.let { return it }
+        }
+
         val matchRules = applicable
             .filter { it.action == ParserRuleAction.MATCH.name }
             .sortedBy { it.priority }

@@ -188,14 +188,34 @@ fun TransactionEditorSheet(
         }
     }
 
-    val filteredCategories = remember(categories, txType) {
+    val recentAccountOrder = remember(allTransactions) {
+        allTransactions.asSequence().map { it.accountId }.distinct().withIndex().associate { it.value to it.index }
+    }
+    val recentCategoryOrder = remember(allTransactions) {
+        allTransactions.asSequence().map { it.categoryId }.distinct().withIndex().associate { it.value to it.index }
+    }
+    val orderedAccounts = remember(accounts, recentAccountOrder, selectedAccountId) {
+        accounts.sortedWith(
+            compareBy<AccountEntity> { it.id != selectedAccountId }
+                .thenBy { recentAccountOrder[it.id] ?: Int.MAX_VALUE }
+                .thenBy { it.sortOrder }
+        )
+    }
+    var showAllAccounts by remember { mutableStateOf(false) }
+    val visibleAccounts = if (showAllAccounts || orderedAccounts.size <= 4) orderedAccounts else orderedAccounts.take(4)
+
+    val filteredCategories = remember(categories, txType, recentCategoryOrder, selectedCategoryId) {
         categories.filter { cat ->
             when (txType) {
                 TransactionType.TRANSFER -> cat.type == "TRANSFER" || cat.type == "ANY"
                 TransactionType.EXPENSE -> cat.type == "EXPENSE" || cat.type == "ANY"
                 TransactionType.INCOME -> cat.type == "INCOME" || cat.type == "ANY"
             }
-        }
+        }.sortedWith(
+            compareBy<CategoryEntity> { it.id != selectedCategoryId }
+                .thenBy { recentCategoryOrder[it.id] ?: Int.MAX_VALUE }
+                .thenBy { it.sortOrder }
+        )
     }
     val visibleCategories = if (showAllCategories) filteredCategories else filteredCategories.take(8)
 
@@ -372,23 +392,23 @@ fun TransactionEditorSheet(
                 }
             }
 
-            // Account chips strip
+            // Account chips strip (recent first, expand if more)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                accounts.forEach { acc ->
+                visibleAccounts.forEach { acc ->
                     val active = selectedAccountId == acc.id
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (active) c.surface2 else Color.Transparent)
-                            .border(1.dp, c.divider, RoundedCornerShape(999.dp))
+                            .border(1.dp, if (active) c.accent else c.divider, RoundedCornerShape(999.dp))
                             .clickable {
                                 selectedAccountId = acc.id
-                                if (initial.existingId == null && amountText.isBlank()) {
+                                if (initial.existingId == null) {
                                     currencyText = acc.defaultCurrency
                                 }
                             }
@@ -398,6 +418,21 @@ fun TransactionEditorSheet(
                             text = acc.name,
                             style = MaterialTheme.typography.labelMedium,
                             color = if (active) c.text else c.muted
+                        )
+                    }
+                }
+                if (orderedAccounts.size > 4) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .border(1.dp, c.divider, RoundedCornerShape(999.dp))
+                            .clickable { showAllAccounts = !showAllAccounts }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (showAllAccounts) "Свернуть" else "Ещё (${orderedAccounts.size - 4})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.muted
                         )
                     }
                 }

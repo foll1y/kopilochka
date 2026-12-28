@@ -88,6 +88,71 @@ object BackupMerger {
         }
         return map.values.toList()
     }
+
+    /**
+     * Reconciles tracked account balances after LWW MERGE so that newly merged/deleted
+     * transactions relative to the winning account snapshot are reflected in currentBalance.
+     * For BANK accounts (whose balance is synced via SDC), only transactions strictly newer
+     * than the winning account's updatedAt are applied so newer bank balances are never rolled back.
+     */
+    fun reconcileMergedAccountBalances(
+        localAccounts: List<AccountEntity>,
+        incomingAccounts: List<AccountEntity>,
+        mergedAccounts: List<AccountEntity>,
+        localTransactions: List<TransactionEntity>,
+        incomingTransactions: List<TransactionEntity>,
+        mergedTransactions: List<TransactionEntity>
+    ): List<AccountEntity> {
+        val localAccById = localAccounts.associateBy { it.id }
+        val incomingAccById = incomingAccounts.associateBy { it.id }
+        val localTxById = localTransactions.associateBy { it.id }
+        val incomingTxById = incomingTransactions.associateBy { it.id }
+
+        fun effectiveDelta(tx: TransactionEntity?, accountId: String, currency: String): java.math.BigDecimal {
+            if (tx == null || tx.deletedAt != null) return java.math.BigDecimal.ZERO
+            if (tx.accountId != accountId || !tx.originalCurrency.equals(currency, ignoreCase = true)) {
+                return java.math.BigDecimal.ZERO
+            }
+            return when (tx.type) {
+                "EXPENSE" -> tx.originalAmount.negate()
+                "INCOME" -> tx.originalAmount
+                else -> java.math.BigDecimal.ZERO
+            }
+        }
+
+        return mergedAccounts.map { acc ->
+            if (!acc.trackBalance || acc.deletedAt != null) return@map acc
+            val localAcc = localAccById[acc.id]
+            val incomingAcc = incomingAccById[acc.id]
+            val winnerFromLocal = localAcc != null && (incomingAcc == null || localAcc.updatedAt > incomingAcc.updatedAt)
+            val baselineTxById = if (winnerFromLocal) localTxById else incomingTxById
+            val isBank = acc.sourceType.equals("BANK", ignoreCase = true)
+
+            var netDelta = java.math.BigDecimal.ZERO
+            val allTxIds = (baselineTxById.keys + mergedTransactions.map { it.id }).toSet()
+            val mergedTxById = mergedTransactions.associateBy { it.id }
+
+            for (txId in allTxIds) {
+                val baseTx = baselineTxById[txId]
+                val finalTx = mergedTxById[txId]
+                val baseDelta = effectiveDelta(baseTx, acc.id, acc.defaultCurrency)
+                val finalDelta = effectiveDelta(finalTx, acc.id, acc.defaultCurrency)
+                val diff = finalDelta.subtract(baseDelta)
+                if (diff.compareTo(java.math.BigDecimal.ZERO) == 0) continue
+
+                val txTs = finalTx?.timestamp ?: baseTx?.timestamp ?: 0L
+                if (isBank && txTs <= acc.updatedAt) continue
+
+                netDelta = netDelta.add(diff)
+            }
+
+            if (netDelta.compareTo(java.math.BigDecimal.ZERO) == 0) {
+                acc
+            } else {
+                acc.copy(currentBalance = acc.currentBalance.add(netDelta))
+            }
+        }
+    }
 }
 
 object CsvExporter {
@@ -167,21 +232,24 @@ class BackupManager @Inject constructor(
 ) {
     suspend fun buildPayload(): BackupPayload = withContext(Dispatchers.IO) {
         databaseSeeder.ensureSeeded()
-        BackupPayload(
-            schemaVersion = 3,
-            exportedAt = System.currentTimeMillis(),
-            appVersion = BuildConfig.VERSION_NAME,
-            accounts = database.accountDao().getAllIncludingDeleted(),
-            categories = database.categoryDao().getAllIncludingDeleted(),
-            categoryRules = database.categoryRuleDao().getAllIncludingDeleted(),
-            parserRules = database.parserRuleDao().getAllIncludingDeleted(),
-            transactions = database.transactionDao().getAllIncludingDeleted(),
-            rawNotifications = database.rawNotificationDao().getAllIncludingDeleted(),
-            exchangeRates = database.exchangeRateDao().getAll(),
-            counterparties = database.counterpartyDao().getAllIncludingDeleted(),
-            transactionRules = database.transactionRuleDao().getAllIncludingDeleted(),
-            preferences = prefsRepo.current()
-        )
+        val prefs = prefsRepo.current()
+        database.withTransaction {
+            BackupPayload(
+                schemaVersion = 3,
+                exportedAt = System.currentTimeMillis(),
+                appVersion = BuildConfig.VERSION_NAME,
+                accounts = database.accountDao().getAllIncludingDeleted(),
+                categories = database.categoryDao().getAllIncludingDeleted(),
+                categoryRules = database.categoryRuleDao().getAllIncludingDeleted(),
+                parserRules = database.parserRuleDao().getAllIncludingDeleted(),
+                transactions = database.transactionDao().getAllIncludingDeleted(),
+                rawNotifications = database.rawNotificationDao().getAllIncludingDeleted(),
+                exchangeRates = database.exchangeRateDao().getAll(),
+                counterparties = database.counterpartyDao().getAllIncludingDeleted(),
+                transactionRules = database.transactionRuleDao().getAllIncludingDeleted(),
+                preferences = prefs
+            )
+        }
     }
 
     suspend fun exportJsonString(): String {
@@ -240,8 +308,11 @@ class BackupManager @Inject constructor(
                     }
 
                     ImportMode.MERGE -> {
-                        val mergedAccounts = BackupMerger.mergeByUpdatedAt(
-                            database.accountDao().getAllIncludingDeleted(),
+                        val localAccounts = database.accountDao().getAllIncludingDeleted()
+                        val localTxs = database.transactionDao().getAllIncludingDeleted()
+
+                        val mergedAccountsRaw = BackupMerger.mergeByUpdatedAt(
+                            localAccounts,
                             payload.accounts,
                             { it.id },
                             { it.updatedAt }
@@ -283,10 +354,18 @@ class BackupManager @Inject constructor(
                             { it.updatedAt }
                         )
                         val mergedTx = BackupMerger.mergeByUpdatedAt(
-                            database.transactionDao().getAllIncludingDeleted(),
+                            localTxs,
                             payload.transactions,
                             { it.id },
                             { it.updatedAt }
+                        )
+                        val mergedAccounts = BackupMerger.reconcileMergedAccountBalances(
+                            localAccounts = localAccounts,
+                            incomingAccounts = payload.accounts,
+                            mergedAccounts = mergedAccountsRaw,
+                            localTransactions = localTxs,
+                            incomingTransactions = payload.transactions,
+                            mergedTransactions = mergedTx
                         )
                         val mergedRates = BackupMerger.mergeByUpdatedAt(
                             database.exchangeRateDao().getAll(),

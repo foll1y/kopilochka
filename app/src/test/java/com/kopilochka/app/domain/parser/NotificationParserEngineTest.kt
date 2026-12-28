@@ -217,4 +217,31 @@ class NotificationParserEngineTest {
         )
         assertTrue("Expected Unparsed for Points, got $pointsResult", pointsResult is ParseResult.Unparsed)
     }
+
+    @Test
+    fun `ignores declined payments, promos, and payment reminders even when Level 1 MATCH rules match`() {
+        val declined = engine.parse(
+            DefaultIds.PKG_BINANCE,
+            "Payment failed",
+            "Your payment of 100 USDT was declined due to insufficient balance.",
+            rules
+        )
+        assertTrue("Expected Ignored for declined payment, got $declined", declined is ParseResult.Ignored)
+
+        val reminder = engine.parse(
+            DefaultIds.PKG_BINANCE,
+            "Payment reminder",
+            "Upcoming payment of 500,000 VND is due tomorrow.",
+            rules
+        )
+        assertTrue("Expected Ignored for reminder, got $reminder", reminder is ParseResult.Ignored)
+
+        val promo = engine.parse(
+            DefaultIds.PKG_LBANK,
+            "Special offer",
+            "Earn up to 50 USDT bonus on your next deposit!",
+            rules
+        )
+        assertTrue("Expected Ignored for promo, got $promo", promo is ParseResult.Ignored)
+    }
 }

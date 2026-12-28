@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -47,6 +49,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kopilochka.app.data.local.DefaultIds
 import com.kopilochka.app.data.local.entity.RawNotificationEntity
+import com.kopilochka.app.data.local.entity.TransactionEntity
 import com.kopilochka.app.domain.currency.CurrencyConverter
 import com.kopilochka.app.domain.merchant.MerchantCleaner
 import com.kopilochka.app.domain.model.RawNotificationStatus
@@ -101,13 +104,13 @@ fun InboxScreen(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = "Пуши",
+                        text = "Входящие",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = c.text
                     )
                     Text(
-                        text = "Слушаем только VietinBank, Binance, Bybit и LBank",
+                        text = "События банков и бирж",
                         style = MaterialTheme.typography.labelSmall,
                         color = c.muted
                     )
@@ -213,6 +216,7 @@ fun InboxScreen(
                         }
                         FlatRawNotificationRow(
                             raw = raw,
+                            linkedTx = raw.transactionId?.let { state.transactionsById[it] },
                             onConfirmSuggestion = { viewModel.confirmSuggestion(raw) },
                             onCreateTx = {
                                 val groupId = KnownPackages.groupIdForPackage(raw.packageName)
@@ -361,6 +365,7 @@ fun InboxScreen(
 @Composable
 private fun FlatRawNotificationRow(
     raw: RawNotificationEntity,
+    linkedTx: TransactionEntity?,
     onConfirmSuggestion: () -> Unit,
     onCreateTx: () -> Unit,
     onToRule: () -> Unit,
@@ -369,17 +374,26 @@ private fun FlatRawNotificationRow(
     onRestoreUnparsed: () -> Unit
 ) {
     val c = KopilochkaTheme.colors
+    var showRawText by remember(raw.id) { mutableStateOf(false) }
     val hasSuggestion = raw.suggestedAmount != null && !raw.suggestedCurrency.isNullOrBlank()
+    val ignoreReasonLabel = when (raw.matchedRuleId) {
+        "heuristic_status" -> "Отказ / отмена"
+        "heuristic_promo" -> "Реклама / промо"
+        "heuristic_reminder" -> "Напоминание"
+        "heuristic_security" -> "Безопасность"
+        "heuristic_chat" -> "Сообщение"
+        else -> "Игнор"
+    }
     val (statusLabel, badgeBg, badgeFg) = when (raw.status) {
         RawNotificationStatus.PARSED.name -> Triple("Распознано", c.accentSoft, c.income)
         RawNotificationStatus.MANUALLY_HANDLED.name -> Triple("Вручную", c.accentSoft, c.income)
         RawNotificationStatus.UNPARSED.name -> if (hasSuggestion) {
             Triple("Подсказка", c.accentSoft, c.accent)
         } else {
-            Triple("Не распознано", c.warnSoft, c.warnText)
+            Triple("Требует действия", c.warnSoft, c.warnText)
         }
         RawNotificationStatus.DUPLICATE.name -> Triple("Дубликат", c.surface2, c.muted)
-        else -> Triple("Игнор", c.surface2, c.muted)
+        else -> Triple(ignoreReasonLabel, c.surface2, c.muted)
     }
 
     Column(
@@ -423,20 +437,108 @@ private fun FlatRawNotificationRow(
             }
         }
 
-        if (raw.title.isNotBlank()) {
+        // Structured summary for recognized notifications
+        if ((raw.status == RawNotificationStatus.PARSED.name ||
+                raw.status == RawNotificationStatus.MANUALLY_HANDLED.name) &&
+            linkedTx != null
+        ) {
+            val (typeLabel, prefix, amountColor) = when (linkedTx.type) {
+                TransactionType.INCOME.name -> Triple("Доход", "+", c.income)
+                TransactionType.TRANSFER.name -> Triple("Перевод", "↔ ", c.transfer)
+                else -> Triple("Расход", "−", c.text)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.surface)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = linkedTx.merchant?.takeIf { it.isNotBlank() } ?: typeLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = c.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = typeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.muted
+                    )
+                }
+                Text(
+                    text = "$prefix${CurrencyConverter.formatAmount(linkedTx.originalAmount, linkedTx.originalCurrency)}",
+                    style = MaterialTheme.typography.bodyMedium.merge(TabularStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = amountColor,
+                    maxLines = 1
+                )
+            }
+        } else if (raw.status == RawNotificationStatus.IGNORED.name ||
+            raw.status == RawNotificationStatus.DUPLICATE.name
+        ) {
             Text(
-                text = raw.title,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = c.text
-            )
-        }
-        if (raw.text.isNotBlank()) {
-            Text(
-                text = raw.text,
-                style = MaterialTheme.typography.bodySmall,
+                text = "Не записано как платёж (${statusLabel.lowercase()})",
+                style = MaterialTheme.typography.labelSmall,
                 color = c.muted
             )
+        }
+
+        // Collapsible raw notification text
+        if (raw.title.isNotBlank() || raw.text.isNotBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showRawText = !showRawText }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (showRawText) "Скрыть исходный текст" else "Показать исходный текст",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.muted
+                    )
+                    Icon(
+                        imageVector = if (showRawText) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = c.muted,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                if (showRawText) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.surface)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (raw.title.isNotBlank()) {
+                            Text(
+                                text = raw.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = c.text
+                            )
+                        }
+                        if (raw.text.isNotBlank()) {
+                            Text(
+                                text = raw.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (raw.status == RawNotificationStatus.UNPARSED.name) {

@@ -252,4 +252,48 @@ class NotificationProcessorTest {
         assertTrue(f.txDao.getActive().isEmpty())
         assertEquals(0, beforeBal.compareTo(f.accountDao.getById(DefaultIds.ACC_VIETINBANK)!!.currentBalance))
     }
+
+    @Test
+    fun `two identical-amount purchases shortly apart with different balanceAfter are both recorded`() = runTest {
+        val f = buildFixture()
+        val t0 = 1_766_174_520_000L
+        val first = f.processor.process(
+            packageName = DefaultIds.PKG_VIETINBANK,
+            appLabel = "VietinBank",
+            title = "iPay",
+            text = "VietinBank:20/12/2025 10:00\nTK:107888445016\nGD:-45,000 VND\nSDC:500,000 VND\nND:Coffee 1",
+            postTime = t0,
+            allowNetworkRateLookup = false
+        )
+        val second = f.processor.process(
+            packageName = DefaultIds.PKG_VIETINBANK,
+            appLabel = "VietinBank",
+            title = "iPay",
+            text = "VietinBank:20/12/2025 10:00\nTK:107888445016\nGD:-45,000 VND\nSDC:455,000 VND\nND:Coffee 2",
+            postTime = t0 + 15_000L,
+            allowNetworkRateLookup = false
+        )
+        assertEquals(RawNotificationStatus.PARSED, first.status)
+        assertEquals(RawNotificationStatus.PARSED, second.status)
+        assertEquals(2, f.txDao.getActive().size)
+        assertEquals(0, BigDecimal("455000").compareTo(f.accountDao.getById(DefaultIds.ACC_VIETINBANK)!!.currentBalance))
+    }
+
+    @Test
+    fun `unmatched package goes to UNPARSED with suggestion instead of falling back to cash account`() = runTest {
+        val f = buildFixture()
+        val outcome = f.processor.process(
+            packageName = "com.unknown.bank",
+            appLabel = "UnknownBank",
+            title = "Payment",
+            text = "You paid 120,000 VND at Cafe",
+            postTime = 1_766_174_520_000L,
+            allowNetworkRateLookup = false
+        )
+        assertEquals(RawNotificationStatus.UNPARSED, outcome.status)
+        assertTrue(f.txDao.getActive().isEmpty())
+        val raw = f.rawDao.getById(outcome.rawNotificationId)!!
+        assertEquals(0, BigDecimal("120000").compareTo(raw.suggestedAmount!!))
+        assertEquals("VND", raw.suggestedCurrency)
+    }
 }
